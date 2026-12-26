@@ -1,0 +1,98 @@
+name: Windows 11 to Linux call
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-linux-call]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  ROOMTONE_BROWSER_TEST: '1'
+  ROOMTONE_TEST_DISPLAY: '1'
+  ROOMTONE_SHARE_SURFACE: display
+  ROOMTONE_SHARE_SENDER: host
+  ROOMTONE_CROSS_VM: '1'
+  ROOMTONE_EXPECT_AUDIO: system
+
+jobs:
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+      - run: node tests/ci-room.mjs key
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public.pem-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public.pem
+          retention-days: 1
+          if-no-files-found: error
+      - run: npm ci
+      - run: npm run build
+      - name: Receive the encrypted invitation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tests/ci-room.mjs join
+      - name: Check the decoded desktop and audio before and after reconnect
+        env:
+          ROOMTONE_SHARE_ROLE: guest
+          ROOMTONE_SHARE_FILE: ${{ runner.temp }}/invite
+        run: xvfb-run -a npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/private.pem" "$RUNNER_TEMP/invite"
+  presenter:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+          architecture: arm64
+      - name: Set up the disposable Windows desktop and virtual output
+        shell: pwsh
+        run: |
+          foreach ($service in 'AudioEndpointBuilder', 'Audiosrv') {
+            if ((Get-Service $service).Status -ne 'Running') { Start-Service $service }
+          }
+          ./tests/windows-audio-device.ps1
+          ./tests/windows-display.ps1
+      - run: npm ci
+      - run: npm run build
+      - name: Build ARM64 process loopback helper
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=arm64 -host_arch=arm64 || exit /b 1
+          call native\windows\build.cmd || exit /b 1
+          dumpbin /headers native\windows\audio-capture.exe | findstr /i /c:"AA64 machine" || exit /b 1
+      - name: Create a temporary hosted room
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tests/ci-room.mjs create
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invite.bin-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/invite.bin
+          retention-days: 1
+          if-no-files-found: error
+      - name: Share the Windows monitor and check the call return
+        env:
+          ROOMTONE_SHARE_ROLE: host
+          ROOMTONE_SHARE_FILE: ${{ runner.temp }}/host.json
+          ROOMTONE_MONITOR_EVIDENCE: '1'
+        run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
+      - name: End the room
+        if: always()
+        run: node tests/ci-room.mjs end

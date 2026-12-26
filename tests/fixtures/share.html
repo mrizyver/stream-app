@@ -19,7 +19,7 @@
     tone.connect(gain).connect(audio.destination)
     await audio.resume()
     tone.start()
-    tone.stop(audio.currentTime + 15)
+    tone.stop(audio.currentTime + 90)
     document.body.classList.add('playing')
     button.textContent = 'Playing'
     button.disabled = true

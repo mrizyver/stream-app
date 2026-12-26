@@ -13,6 +13,8 @@ const native = process.env.ROOMTONE_BROWSER_TEST === '1'
 const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
 const surface = process.env.ROOMTONE_SHARE_SURFACE
+const crossVM = process.env.ROOMTONE_CROSS_VM === '1' && process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.RUNNER_ENVIRONMENT === 'github-hosted'
 const evidence = process.env.ROOMTONE_MONITOR_EVIDENCE === '1' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
 const shot = (page: Page, name: string) => page.screenshot({path: 'evidence/' + name + '.png', scale: 'css', timeout: 5000})
 const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
@@ -37,6 +39,21 @@ async function open(profile: string, name: string) {
       if (message.type() === 'error') console.error(name, message.text().replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]'))
     })
     expect(await client.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
+    if (crossVM) {
+      await page.evaluate(() => {
+        const Original = window.RTCPeerConnection
+        window.RTCPeerConnection = class extends Original {
+          constructor(config?: RTCConfiguration) {
+            super(config)
+            Object.assign(window, {testConnection: this})
+            this.addEventListener('connectionstatechange', () => console.log('Media connection', this.connectionState))
+          }
+        }
+      })
+      page.on('console', message => {
+        if (message.text().startsWith('Media connection ')) console.log(message.text())
+      })
+    }
     // Generate a distinct input at the microphone boundary, without opening a physical device.
     await page.evaluate(() => {
       const devices = navigator.mediaDevices
@@ -132,7 +149,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     }
     if (evidence) {
       // The first WebRTC connection can open a Windows network prompt. The
-      // disposable runner only needs loopback, so dismiss it before sharing.
+      // test runner dismisses it before sharing.
       const {execFileSync} = await import('node:child_process')
       execFileSync('pwsh', ['-NoProfile', '-File', 'tests/windows-display.ps1', '-Dismiss'])
     }
@@ -216,6 +233,22 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (surface) console.log('Browser surface', await source.evaluate(() => ({
       fullscreen: !!document.fullscreenElement, width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
     })))
+    if (crossVM) {
+      await expect.poll(() => page.evaluate(() => window.probe().some(row =>
+        row.label === 'Call return' && row.playing && row.tones[3] > 0.06)), {timeout}).toBe(true)
+      const {execFileSync} = await import('node:child_process')
+      const pid = await client.evaluate(({BrowserWindow}) => {
+        BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(false)
+        return process.pid
+      })
+      try {
+        execFileSync(process.execPath, ['tests/windows-loopback.mjs', String(pid)], {
+          env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit', timeout: 15000,
+        })
+      } finally {
+        await client.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true))
+      }
+    }
     // The viewer acknowledges both decoded signals by opening its microphone.
     await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout: timeout + 10000}).toBe(true)
     if (surface && !tabAudio) expect(await readUrl(), 'System capture opened a browser companion').toBeUndefined()
@@ -228,7 +261,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   }
 }
 
-async function receive(page: Page, client?: ElectronApplication) {
+async function checkMedia(page: Page) {
   const video = share(page)
   await expect(video).toBeVisible({timeout: 75000})
   const markers = new Set<string>()
@@ -239,7 +272,7 @@ async function receive(page: Page, client?: ElectronApplication) {
       const ctx = document.createElement('canvas').getContext('2d')!
       ctx.drawImage(element, element.videoWidth * (evidence ? 0.15 : 0.5), element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-      if (evidence) {
+    if (evidence) {
         ctx.drawImage(element, element.videoWidth * 0.85, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
         const [rightR, rightG, rightB] = ctx.getImageData(0, 0, 1, 1).data
         // Compare channels so Windows dimming cannot turn a blue test window
@@ -250,7 +283,7 @@ async function receive(page: Page, client?: ElectronApplication) {
         return [r,g,b,rightR,rightG,rightB].join(',')
       }
       return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
-    }, evidence)
+    }, evidence || crossVM)
     if (marker === 'green' || marker === 'magenta') markers.add(marker)
     else if (samples.size < 5) samples.add(marker)
     return markers.size
@@ -271,11 +304,42 @@ async function receive(page: Page, client?: ElectronApplication) {
     const microphone = !!mic && mic.tones[0] > 0.05 && mic.tones[2] < 0.01
     const browser = !!stream && stream.tones[2] > 0.003 && stream.tones[2] > 5 * stream.tones[0] &&
       stream.tones[2] > stream.rms
-    matches = microphone && browser ? matches + 1 : 0
+    matches = microphone && browser && (!crossVM || rows.length === 2) ? matches + 1 : 0
     return matches
   }, {timeout, message: 'Expected independent 440 Hz mic and 880 Hz browser audio at the receiver'})
     .toBeGreaterThanOrEqual(3).finally(() => console.log('Receiver peaks', peaks))
     .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
+  const results = await Promise.allSettled([videoCheck, audioCheck])
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+  }
+}
+
+async function receive(page: Page, client?: ElectronApplication) {
+  const video = share(page)
+  await checkMedia(page)
+  if (crossVM) {
+    await button(page, 'Test return').click()
+    const leakage = await page.evaluate(async () => {
+      let peak = 0
+      for (let n = 0; n < 80; n++) {
+        const stream = window.probe().find(row => row.label === 'Stream sound')
+        if (!stream || stream.tones[2] < 0.003) throw Error('Lost the system audio reference')
+        peak = Math.max(peak, stream.tones[3])
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      return peak
+    })
+    console.log('1100 Hz return in the received system track', leakage)
+    expect(leakage).toBeLessThan(0.001)
+    const previous = await page.evaluateHandle(() => (window as unknown as {testConnection: RTCPeerConnection}).testConnection)
+    await page.evaluate(() => window.reconnect())
+    await expect(page.getByText('connected · 2 people')).toBeVisible({timeout})
+    await expect.poll(() => previous.evaluate(pc => pc.connectionState)).toBe('closed')
+    await checkMedia(page)
+    await expect(video).toHaveCount(1)
+    console.log('Reconnected with one live screen and two independent audio tracks')
+  }
   if (evidence) {
     await page.evaluate(() => window.desktop.setFloatingPip(false))
     await page.waitForTimeout(3500)
@@ -292,10 +356,6 @@ async function receive(page: Page, client?: ElectronApplication) {
       return image.toPNG().toString('base64')
     })
     await writeFile('evidence/06-viewer.png', Buffer.from(viewer, 'base64'))
-  }
-  const results = await Promise.allSettled([videoCheck, audioCheck])
-  for (const result of results) {
-    if (result.status === 'rejected') throw result.reason
   }
   if (evidence) {
     // Both clients use the same test monitor. Exclude only the viewer's own
@@ -330,7 +390,8 @@ async function receive(page: Page, client?: ElectronApplication) {
 test('real browser video, stream sound and microphone reach the viewer', async () => {
   test.setTimeout(180000)
   test.skip(!native, 'Set ROOMTONE_BROWSER_TEST=1 to allow browser audio and native capture')
-  if (surface && (sender !== 'guest' || !['window', 'display'].includes(surface) ||
+  if (crossVM && (!role || sender !== 'host' || !testDisplay || (role === 'host' && (process.platform !== 'win32' || !evidence)))) throw Error('Expected the hosted Windows presenter and Linux viewer')
+  if (surface && ((!crossVM && sender !== 'guest') || !['window', 'display'].includes(surface) ||
     testDisplay !== (surface === 'display'))) throw Error('Invalid capture surface configuration')
   if (role && (!file || !['host', 'guest'].includes(role))) throw Error('Set a host or guest role and private invite file')
   const root = await mkdtemp(join(tmpdir(), 'roomtone-browser-'))
@@ -342,9 +403,9 @@ test('real browser video, stream sound and microphone reach the viewer', async (
     if (role !== 'guest') {
       host = await open(join(root, 'host'), sender === 'guest' ? 'Viewer' : 'Presenter')
       clients.push(host.client)
-      room = await host.page.evaluate(() => window.desktop.request<RoomReply>('rooms', {transport: 'p2p'}))
+      room = crossVM ? JSON.parse(await readFile(file!, 'utf8')) as RoomReply : await host.page.evaluate(() => window.desktop.request<RoomReply>('rooms', {transport: 'p2p'}))
       await joinRoom(host.page, room.invite)
-      if (role) {
+      if (role && !crossVM) {
         await writeFile(file!, room.invite, {mode: 0o600, flag: 'wx'})
         createdFile = true
       }
@@ -360,7 +421,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
       await expect(page.getByText('connected · 2 people')).toBeVisible({timeout: 60000})
     })
     await Promise.all(online)
-    if (sender !== 'guest') await Promise.all([host && present(host), guest && receive(guest.page)])
+    if (sender !== 'guest') await Promise.all([host && present(host, crossVM), guest && receive(guest.page)])
     if (sender !== 'host' && surface !== 'display') await Promise.all([host && receive(host.page), guest && present(guest)])
     if (testDisplay && sender === 'guest') {
       if (surface && host) await host.client.evaluate(({BrowserWindow}) => {
@@ -381,7 +442,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
     }
     throw error
   } finally {
-    const closed = room && host ? await host.page.evaluate(key => window.desktop.request('end', {hostKey: key}), room.hostKey)
+    const closed = room && host && !crossVM ? await host.page.evaluate(key => window.desktop.request('end', {hostKey: key}), room.hostKey)
       .then(() => true, () => false) : true
     await Promise.allSettled(clients.map(client => client.close()))
     await rm(root, {recursive: true, force: true, maxRetries: 3})

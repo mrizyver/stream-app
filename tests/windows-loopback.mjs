@@ -28,7 +28,7 @@ execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', Str
 const helper = resolve('native/windows/audio-capture.exe')
 const profile = await mkdtemp(join(tmpdir(), 'roomtone-loopback-'))
 const browserTone = 880
-const callTone = 440
+const callTone = process.argv[2] ? 1100 : 440
 
 async function render(page, frequency) {
   await page.evaluate(async hz => {
@@ -94,6 +94,18 @@ function measure(base64) {
 
 let client, browser
 try {
+  if (process.argv[2]) {
+    assert.equal(process.env.ROOMTONE_CROSS_VM, '1')
+    const target = Number(process.argv[2])
+    assert.ok(Number.isSafeInteger(target) && target > 0)
+    const result = await promisify(execFile)(process.execPath, ['-e',
+      'const capture = ' + capture.toString() + '; capture(null, JSON.parse(process.argv[1])).then(data => process.stdout.write(data))',
+      JSON.stringify({helper, target})], {maxBuffer: 8 * 1024 * 1024})
+    const control = measure(result.stdout)
+    console.log('Windows return playback', control)
+    assert.ok(control.call > 0.003, 'Expected the Linux return on the Windows virtual output')
+    assert.ok(control.browser < 0.001, 'The call output contains external browser audio')
+  } else {
   client = await electron.launch({
     args: ['.', '--user-data-dir=' + profile, '--autoplay-policy=no-user-gesture-required'],
     env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
@@ -124,6 +136,7 @@ try {
   assert.ok(positive.browser < 0.001, 'Control must exclude the external browser')
   assert.ok(system.browser > 0.003, 'System capture must hear the external browser')
   assert.ok(system.call < 0.001 && system.call < positive.call / 100, 'Roomtone output leaked into system capture')
+  }
 } finally {
   await Promise.allSettled([browser?.close(), client?.close()])
   await rm(profile, {recursive: true, force: true, maxRetries: 3})
