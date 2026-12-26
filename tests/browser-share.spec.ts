@@ -88,7 +88,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
   if (display && !surface) args.push('--start-fullscreen')
-  if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
+  if (display && surface) args.push('--window-position=0,0', '--disable-backgrounding-occluded-windows')
   const browser = await chromium.launch({channel, headless: false, args})
   try {
     const context = await browser.newContext({viewport: display ? null : {width: 800, height: 450}})
@@ -189,7 +189,26 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     await expect(button(source, 'Playing')).toBeVisible()
     if (display && surface) {
       const {stdout} = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+        $ErrorActionPreference = 'Stop'
         Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -TypeDefinition @'
+        using System;
+        using System.Runtime.InteropServices;
+        public static class TestWindow {
+          [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr handle, IntPtr order, int x, int y, int w, int h, uint flags);
+          [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+          [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+        }
+'@
+        $probe = @(Get-Process chrome | Where-Object { $_.MainWindowTitle -like '${title}*' })
+        if ($probe.Count -ne 1) { throw 'Expected one visible browser test window' }
+        $window = $probe[0].MainWindowHandle
+        Write-Output "Visible=$([TestWindow]::IsWindowVisible($window)) Foreground=$([TestWindow]::GetForegroundWindow() -eq $window)"
+        if (![TestWindow]::SetWindowPos($window, [IntPtr](-1), 0, 0, 0, 0, 3)) { throw 'Cannot raise test window' }
+        [void][TestWindow]::SetForegroundWindow($window)
+        Write-Output "Foreground after raise=$([TestWindow]::GetForegroundWindow() -eq $window)"
+        Start-Sleep -Milliseconds 250
         $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         $image = [System.Drawing.Bitmap]::new(1,1)
         $graphics = [System.Drawing.Graphics]::FromImage($image)
@@ -202,7 +221,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           }
         } finally { $graphics.Dispose(); $image.Dispose() }
       `])
-      console.log('Windows desktop', stdout.trim().split(/\s+/))
+      console.log('Windows desktop', stdout.trim().split(/\r?\n/))
+      console.log('Browser paint', await source.evaluate(() => getComputedStyle(document.body).backgroundColor))
       console.log('Chrome tabs', source.context().pages().length)
       console.log('Desktop preview', await client.evaluate(async ({desktopCapturer}) => {
         const samples = []
