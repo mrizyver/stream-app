@@ -13,6 +13,8 @@ const native = process.env.ROOMTONE_BROWSER_TEST === '1'
 const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
 const surface = process.env.ROOMTONE_SHARE_SURFACE
+const evidence = process.env.ROOMTONE_MONITOR_EVIDENCE === '1' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+const shot = (page: Page, name: string) => page.screenshot({path: 'evidence/' + name + '.png', scale: 'css'})
 const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
@@ -85,15 +87,35 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
-  if (display) args.push('--start-fullscreen')
-  if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
+  if (display && !evidence) args.push('--start-fullscreen')
+  if (display && surface && !evidence) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
   const browser = await chromium.launch({channel, headless: false, args})
   try {
     const context = await browser.newContext({viewport: display ? null : {width: 800, height: 450}})
     const source = await context.newPage()
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
-    if ((display && surface) || windowFullscreen) {
+    if (evidence) {
+      const session = await context.newCDPSession(source)
+      const {windowId} = await session.send('Browser.getWindowForTarget')
+      const screen = await source.evaluate(() => ({width: window.screen.width, height: window.screen.height}))
+      const half = Math.floor(screen.width / 2)
+      const size = {top: 0, width: half, height: screen.height}
+      await session.send('Browser.setWindowBounds', {windowId, bounds: {...size, left: 0}})
+      const side = await (await browser.newContext({viewport: null})).newPage()
+      await side.setContent('<body style="background:#1564e8;color:white;font:36px sans-serif"><h2>Second window</h2></body>')
+      const second = await side.context().newCDPSession(side)
+      const other = await second.send('Browser.getWindowForTarget')
+      expect(other.windowId).not.toBe(windowId)
+      await second.send('Browser.setWindowBounds', {windowId: other.windowId, bounds: {...size, left: half}})
+      await source.evaluate(() => {
+        document.body.insertAdjacentHTML('afterbegin','<h2 style="font:36px sans-serif">First window</h2>')
+      })
+      console.log('Expected monitor layout', screen)
+      await shot(source, '03-first-window')
+      await shot(side, '04-second-window')
+    }
+    if ((display && surface && !evidence) || windowFullscreen) {
       await source.evaluate(() => {
         document.querySelector('button')!.addEventListener('click', () => {
           void document.documentElement.requestFullscreen()
@@ -118,6 +140,11 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       page.getByRole('radio', {name: title})
     await expect(radio).toBeVisible({timeout})
     await radio.check()
+    if (evidence) {
+      await page.mouse.move(0, 0)
+      await shot(page, '01-picker')
+      await shot(page, '02-selected-display')
+    }
     console.log('Selected capture source')
     const sound = page.getByRole('checkbox', {name: 'Share sound', exact: true})
     await expect(sound).toBeChecked()
@@ -147,11 +174,13 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           win.webContents.setBackgroundThrottling(false)
           win.hide()
         })
+        if (!evidence) {
         const session = await source.context().newCDPSession(source)
         const {windowId} = await session.send('Browser.getWindowForTarget')
         await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
         await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
         await source.bringToFront()
+        }
       }
       await button(source, 'Play test signal').click()
       if (windowFullscreen) {
@@ -195,13 +224,18 @@ async function receive(page: Page) {
   const markers = new Set<string>()
   const samples = new Set<string>()
   const videoCheck = expect.poll(async () => {
-    const marker = await video.evaluate((element: HTMLVideoElement) => {
+    const marker = await video.evaluate((element: HTMLVideoElement, evidence) => {
       if (!element.videoWidth) return ''
       const ctx = document.createElement('canvas').getContext('2d')!
-      ctx.drawImage(element, element.videoWidth / 2, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+      ctx.drawImage(element, element.videoWidth * (evidence ? 0.25 : 0.5), element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+      if (evidence) {
+        ctx.drawImage(element, element.videoWidth * 0.75, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+        const [rightR, rightG, rightB] = ctx.getImageData(0, 0, 1, 1).data
+        if (rightB < 160 || rightG > 145 || rightR > 90) return [r,g,b,rightR,rightG,rightB].join(',')
+      }
       return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
-    })
+    }, evidence)
     if (marker === 'green' || marker === 'magenta') markers.add(marker)
     else if (samples.size < 5) samples.add(marker)
     return markers.size
@@ -227,6 +261,12 @@ async function receive(page: Page) {
   }, {timeout, message: 'Expected independent 440 Hz mic and 880 Hz browser audio at the receiver'})
     .toBeGreaterThanOrEqual(3).finally(() => console.log('Receiver peaks', peaks))
     .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
+  if (evidence) {
+    await page.waitForTimeout(3500)
+    await shot(page, '05-viewer')
+    await page.getByRole('button', {name: 'Fullscreen', exact: true}).click()
+    await shot(page, '06-viewer-fullscreen')
+  }
   const results = await Promise.allSettled([videoCheck, audioCheck])
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
