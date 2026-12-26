@@ -77,6 +77,8 @@ jobs:
         with:
           node-version: '22.20.0'
       - run: npm ci
+      - name: Download the pinned Electron runtime for this platform
+        run: node node_modules/electron/install.js
       - name: Build Apple silicon installer
         if: runner.os == 'macOS'
         run: |
