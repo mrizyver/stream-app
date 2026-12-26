@@ -1,4 +1,5 @@
 import {EventEmitter} from 'node:events'
+import {join} from 'node:path'
 import {beforeEach, expect, it, vi} from 'vitest'
 import type {PipBridge, PipSnapshot} from '../src/contracts'
 
@@ -78,7 +79,7 @@ it('opens a single muted, non-focusing panel and destroys it on focus', () => {
   const [window] = windows
   expect(window.options).toMatchObject({
     width: 320, height: 180, show: false, focusable: false, skipTaskbar: true,
-    webPreferences: {preload: '/app/pip-preload.cjs', sandbox: true, contextIsolation: true, nodeIntegration: false},
+    webPreferences: {preload: join('/app', 'pip-preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false},
   })
   expect(window.webContents.mainFrame.url).toBe(page + '?pip=1')
   expect(window.webContents.setAudioMuted).toHaveBeenCalledWith(true)
