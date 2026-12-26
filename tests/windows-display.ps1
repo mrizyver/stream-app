@@ -33,9 +33,10 @@ $setup = @(Get-CimInstance Win32_Process -Filter "Name='WWAHost.exe' AND Session
 foreach ($hostProcess in $setup) {
     $parent = Get-Process -Id $hostProcess.ParentProcessId -ErrorAction SilentlyContinue
     Write-Host "Web app host parent: $($parent.Name)"
-    if ($parent.Name -eq 'UserOOBEBroker' -or $hostProcess.CommandLine -match 'OOBE|CloudExperienceHost') {
+    if ($setup.Count -eq 1 -and (Get-Process -Name UserOOBEBroker -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)) {
         Write-Host 'Closing the first-logon welcome page'
-        Stop-Process -Id $hostProcess.ProcessId
+        Stop-Process -Id $hostProcess.ProcessId -Force
+        Start-Sleep -Seconds 2
     }
 }
 Write-Host "Web app hosts: $($setup.Count)"
