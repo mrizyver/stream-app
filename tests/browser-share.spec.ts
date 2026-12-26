@@ -77,7 +77,6 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   if (surface) expect(tabAudio, 'Expected Windows browser tab audio').toBe(true)
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
-  if (surface) args.push('--mute-audio')
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
   if (display) args.push('--start-fullscreen')
   const browser = await chromium.launch({channel, headless: false, args})
@@ -118,9 +117,18 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       await expect(companion.getByRole('status')).toHaveText('Tab audio is sharing', {timeout})
       console.log('Browser confirmed tab audio')
       await source.bringToFront()
+      if (display && surface) {
+        const session = await source.context().newCDPSession(source)
+        const {windowId} = await session.send('Browser.getWindowForTarget')
+        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
+        await source.bringToFront()
+      }
       await button(source, 'Play test signal').click()
     }
     await expect(button(source, 'Playing')).toBeVisible()
+    if (surface) console.log('Browser surface', await source.evaluate(() => ({
+      width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
+    })))
     // The viewer acknowledges both decoded signals by opening its microphone.
     await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout}).toBe(true)
     await button(page, 'Stop sharing').click()
@@ -136,17 +144,20 @@ async function receive(page: Page) {
   const video = share(page)
   await expect(video).toBeVisible({timeout: 75000})
   const markers = new Set<string>()
+  const samples = new Set<string>()
   await expect.poll(async () => {
     const marker = await video.evaluate((element: HTMLVideoElement) => {
       if (!element.videoWidth) return ''
       const ctx = document.createElement('canvas').getContext('2d')!
       ctx.drawImage(element, element.videoWidth / 2, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-      return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : ''
+      return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
     })
-    if (marker) markers.add(marker)
+    if (marker === 'green' || marker === 'magenta') markers.add(marker)
+    else if (samples.size < 5) samples.add(marker)
     return markers.size
   }, {timeout, message: 'Expected both changing browser colors in decoded video'}).toBe(2)
+    .finally(() => { if (surface) console.log('Viewer samples', [...markers], [...samples]) })
   console.log('Decoded both browser colors')
   const peaks = {microphone: 0, browser: 0, leakage: 0}
   let matches = 0
