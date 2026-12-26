@@ -13,6 +13,8 @@ const native = process.env.ROOMTONE_BROWSER_TEST === '1'
 const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
 const surface = process.env.ROOMTONE_SHARE_SURFACE
+const evidence = process.env.ROOMTONE_MONITOR_EVIDENCE === '1' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+const shot = (page: Page, name: string) => page.screenshot({path: 'evidence/' + name + '.png', scale: 'css', timeout: 5000})
 const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
@@ -85,15 +87,36 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
-  if (display) args.push('--start-fullscreen')
-  if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
+  if (display && !evidence) args.push('--start-fullscreen')
+  if (display && surface && !evidence) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
   const browser = await chromium.launch({channel, headless: false, args})
   try {
     const context = await browser.newContext({viewport: display ? null : {width: 800, height: 450}})
     const source = await context.newPage()
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
-    if ((display && surface) || windowFullscreen) {
+    let side: Page | undefined
+    if (evidence) {
+      const session = await context.newCDPSession(source)
+      const {windowId} = await session.send('Browser.getWindowForTarget')
+      const screen = await source.evaluate(() => ({width: window.screen.width, height: window.screen.height}))
+      const half = Math.floor(screen.width / 2)
+      const size = {top: 0, width: half, height: screen.height}
+      await session.send('Browser.setWindowBounds', {windowId, bounds: {...size, left: 0}})
+      side = await (await browser.newContext({viewport: null})).newPage()
+      await side.setContent('<body style="background:#1564e8;color:white;font:36px sans-serif"><h2>Second window</h2></body>')
+      const second = await side.context().newCDPSession(side)
+      const other = await second.send('Browser.getWindowForTarget')
+      expect(other.windowId).not.toBe(windowId)
+      await second.send('Browser.setWindowBounds', {windowId: other.windowId, bounds: {...size, left: half}})
+      await source.evaluate(() => {
+        document.body.insertAdjacentHTML('afterbegin','<h2 style="font:36px sans-serif">First window</h2>')
+      })
+      console.log('Expected monitor layout', screen)
+      await shot(source, '03-first-window')
+      await shot(side, '04-second-window')
+    }
+    if ((display && surface && !evidence) || windowFullscreen) {
       await source.evaluate(() => {
         document.querySelector('button')!.addEventListener('click', () => {
           void document.documentElement.requestFullscreen()
@@ -107,6 +130,12 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         shell.openExternal = async url => { Object.assign(globalThis, {tabPage: url}) }
       })
     }
+    if (evidence) {
+      // The first WebRTC connection can open a Windows network prompt. The
+      // disposable runner only needs loopback, so dismiss it before sharing.
+      const {execFileSync} = await import('node:child_process')
+      execFileSync('pwsh', ['-NoProfile', '-File', 'tests/windows-display.ps1', '-Dismiss'])
+    }
     await micOn(page)
     if (surface) {
       const sources = await page.evaluate(() => window.desktop.screens())
@@ -114,10 +143,16 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       if (display) expect(sources.some(item => item.id.startsWith('screen:'))).toBe(true)
     }
     await button(page, 'Share screen').click()
-    const radio = display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
+    const radio = evidence ? page.getByRole('radio', {name: 'Entire screen', exact: true}) :
+      display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
       page.getByRole('radio', {name: title})
     await expect(radio).toBeVisible({timeout})
+    if (evidence) await shot(page, '01-picker')
     await radio.check()
+    if (evidence) {
+      await page.mouse.move(0, 0)
+      await shot(page, '02-selected-display')
+    }
     console.log('Selected capture source')
     const sound = page.getByRole('checkbox', {name: 'Share sound', exact: true})
     await expect(sound).toBeChecked()
@@ -147,13 +182,17 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           win.webContents.setBackgroundThrottling(false)
           win.hide()
         })
-        const session = await source.context().newCDPSession(source)
-        const {windowId} = await session.send('Browser.getWindowForTarget')
-        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
-        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
+        if (side) {
+          await side.bringToFront()
+        } else {
+          const session = await source.context().newCDPSession(source)
+          const {windowId} = await session.send('Browser.getWindowForTarget')
+          await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
+          await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
+        }
         await source.bringToFront()
       }
-      await button(source, 'Play test signal').click()
+      if (tabAudio || windowFullscreen) await button(source, 'Play test signal').click()
       if (windowFullscreen) {
         await expect.poll(() => source.evaluate(() => !!document.fullscreenElement)).toBe(true)
       }
@@ -189,19 +228,29 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   }
 }
 
-async function receive(page: Page) {
+async function receive(page: Page, client?: ElectronApplication) {
   const video = share(page)
   await expect(video).toBeVisible({timeout: 75000})
   const markers = new Set<string>()
   const samples = new Set<string>()
   const videoCheck = expect.poll(async () => {
-    const marker = await video.evaluate((element: HTMLVideoElement) => {
+    const marker = await video.evaluate((element: HTMLVideoElement, evidence) => {
       if (!element.videoWidth) return ''
       const ctx = document.createElement('canvas').getContext('2d')!
-      ctx.drawImage(element, element.videoWidth / 2, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+      ctx.drawImage(element, element.videoWidth * (evidence ? 0.15 : 0.5), element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+      if (evidence) {
+        ctx.drawImage(element, element.videoWidth * 0.85, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+        const [rightR, rightG, rightB] = ctx.getImageData(0, 0, 1, 1).data
+        // Compare channels so Windows dimming cannot turn a blue test window
+        // into a false failure. Still require both independent regions.
+        if (rightB < 90 || rightB < 1.8 * rightG || rightB < 3 * rightR) return [r,g,b,rightR,rightG,rightB].join(',')
+        if (g > 90 && g > 2 * r && g > 2 * b) return 'green'
+        if (r > 90 && b > 65 && r > 2 * g && b > 2 * g) return 'magenta'
+        return [r,g,b,rightR,rightG,rightB].join(',')
+      }
       return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
-    })
+    }, evidence)
     if (marker === 'green' || marker === 'magenta') markers.add(marker)
     else if (samples.size < 5) samples.add(marker)
     return markers.size
@@ -227,9 +276,44 @@ async function receive(page: Page) {
   }, {timeout, message: 'Expected independent 440 Hz mic and 880 Hz browser audio at the receiver'})
     .toBeGreaterThanOrEqual(3).finally(() => console.log('Receiver peaks', peaks))
     .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
+  if (evidence) {
+    await page.evaluate(() => window.desktop.setFloatingPip(false))
+    await page.waitForTimeout(3500)
+    const png = await video.evaluate((element: HTMLVideoElement) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = element.videoWidth
+      canvas.height = element.videoHeight
+      canvas.getContext('2d')!.drawImage(element, 0, 0)
+      return canvas.toDataURL().split(',')[1]
+    })
+    if (png) await writeFile('evidence/05-received-frame.png', Buffer.from(png, 'base64'))
+    const viewer = await client!.evaluate(async ({BrowserWindow}) => {
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, {stayHidden: true, stayAwake: true})
+      return image.toPNG().toString('base64')
+    })
+    await writeFile('evidence/06-viewer.png', Buffer.from(viewer, 'base64'))
+  }
   const results = await Promise.allSettled([videoCheck, audioCheck])
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
+  }
+  if (evidence) {
+    // Both clients use the same test monitor. Exclude only the viewer's own
+    // window from capture so that maximizing it cannot hide the source.
+    await client!.evaluate(({BrowserWindow}) => {
+      const viewer = BrowserWindow.getAllWindows()[0]
+      viewer.setContentProtection(true)
+      viewer.show()
+    })
+    await button(page, 'Fullscreen').focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.fullscreenElement?.matches('figure[data-kind=share]'), undefined, {timeout: 8000})
+    console.log('Viewer entered fullscreen')
+    await page.waitForTimeout(1200)
+    await shot(page, '07-viewer-fullscreen')
+    await page.evaluate(() => document.exitFullscreen())
+    await expect(button(page, 'Fullscreen')).toBeAttached({timeout: 8000})
+    console.log('Viewer exited fullscreen')
   }
   await micOn(page)
   await expect(video).toHaveCount(0)
@@ -256,7 +340,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
   let createdFile = false
   try {
     if (role !== 'guest') {
-      host = await open(join(root, 'host'), 'Presenter')
+      host = await open(join(root, 'host'), sender === 'guest' ? 'Viewer' : 'Presenter')
       clients.push(host.client)
       room = await host.page.evaluate(() => window.desktop.request<RoomReply>('rooms', {transport: 'p2p'}))
       await joinRoom(host.page, room.invite)
@@ -266,7 +350,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
       }
     }
     const invite = room?.invite ?? (await readFile(file!, 'utf8')).trim()
-    const guest = role === 'host' ? undefined : await open(join(root, 'guest'), 'Viewer')
+    const guest = role === 'host' ? undefined : await open(join(root, 'guest'), sender === 'guest' ? 'Presenter' : 'Viewer')
     if (guest) {
       clients.push(guest.client)
       await joinRoom(guest.page, invite)
@@ -284,7 +368,10 @@ test('real browser video, stream sound and microphone reach the viewer', async (
         win.webContents.setBackgroundThrottling(false)
         win.hide()
       })
-      await Promise.all([host && receive(host.page), guest && present(guest, true)])
+      await Promise.all([host && receive(host.page, host.client).catch(error => {
+        console.error('Viewer failed:', error.message)
+        throw error
+      }), guest && present(guest, true)])
     }
     if (role === 'guest') await expect(button(guest!.page, 'Join room')).toBeVisible({timeout})
   } catch (error) {

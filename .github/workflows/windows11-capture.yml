@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audio: [tab, system, isolation, fullscreen-window]
+        audio: [tab, system, isolation, fullscreen-window, monitor]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -46,6 +46,10 @@ jobs:
         if: matrix.audio != 'tab' && runner.environment == 'github-hosted'
         shell: pwsh
         run: ./tests/windows-audio-device.ps1
+      - name: Configure the virtual monitor
+        if: matrix.audio == 'monitor'
+        shell: pwsh
+        run: ./tests/windows-display.ps1
       - run: npm ci
       - run: npm run build
       - name: Build ARM64 process loopback helper
@@ -64,10 +68,19 @@ jobs:
           ROOMTONE_FULLSCREEN_WINDOW: ${{ matrix.audio == 'fullscreen-window' && '1' || '0' }}
           ROOMTONE_BROWSER_TEST: '1'
           ROOMTONE_BROWSER: chrome
-          ROOMTONE_TEST_DISPLAY: ${{ matrix.audio != 'fullscreen-window' && inputs.surface == 'display' && '1' || '0' }}
+          ROOMTONE_TEST_DISPLAY: ${{ (matrix.audio == 'monitor' || (matrix.audio != 'fullscreen-window' && inputs.surface == 'display')) && '1' || '0' }}
           ROOMTONE_SHARE_SENDER: guest
-          ROOMTONE_SHARE_SURFACE: ${{ matrix.audio == 'fullscreen-window' && 'window' || inputs.surface || 'window' }}
+          ROOMTONE_SHARE_SURFACE: ${{ matrix.audio == 'monitor' && 'display' || matrix.audio == 'fullscreen-window' && 'window' || inputs.surface || 'window' }}
+          ROOMTONE_MONITOR_EVIDENCE: ${{ matrix.audio == 'monitor' && '1' || '0' }}
         run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
+      - name: Save the Windows 11 sharing flow
+        if: always() && matrix.audio == 'monitor'
+        uses: actions/upload-artifact@v4
+        with:
+          name: roomtone-monitor
+          path: evidence/*.png
+          retention-days: 3
+          if-no-files-found: warn
       - name: Verify that call audio is excluded
         if: matrix.audio == 'isolation'
         env:
