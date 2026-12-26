@@ -63,10 +63,10 @@ pnputil /add-driver (Join-Path $folder 'vbMmeCable64_win10.inf') /install
 if ($LASTEXITCODE -ne 0) { throw "Driver installation failed: $LASTEXITCODE" }
 for ($attempt = 0; $attempt -lt 30; $attempt++) {
     $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Where-Object Status -eq 'OK')
-    if ($endpoints.FriendlyName -match 'CABLE Input') { break }
+    if ($endpoints.FriendlyName -match '^(Speakers|CABLE In(put| 16 Ch)) \(VB-Audio Virtual Cable\)$') { break }
     Start-Sleep -Seconds 1
 }
 $endpoints | Format-Table Status, FriendlyName
-if (!($endpoints.FriendlyName -match 'CABLE Input') -or ($endpoints.FriendlyName -notmatch 'VB-Audio')) {
+if (!($endpoints.FriendlyName -match '^(Speakers|CABLE In(put| 16 Ch)) \(VB-Audio Virtual Cable\)$') -or ($endpoints.FriendlyName -notmatch 'VB-Audio')) {
     throw 'Expected only the VB-CABLE virtual endpoints.'
 }

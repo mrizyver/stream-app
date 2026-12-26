@@ -19,8 +19,8 @@ execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
   }
   $devices = Get-CimInstance Win32_SoundDevice | Where-Object { $_.Status -eq 'OK' }
   $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object Status -eq 'OK')
-  if ($devices.Name -notmatch 'VB-Audio' -or $endpoints.FriendlyName -notmatch 'VB-Audio' -or
-      !($endpoints.FriendlyName -match 'CABLE Input')) {
+  if (!$devices -or $devices.Name -notmatch 'VB-Audio' -or $endpoints.FriendlyName -notmatch 'VB-Audio' -or
+      !($endpoints.FriendlyName -match '^(Speakers|CABLE In(put| 16 Ch)) \(VB-Audio Virtual Cable\)$')) {
     throw 'Only the VB-CABLE virtual output may be active'
   }
 `], {stdio: 'inherit'})
