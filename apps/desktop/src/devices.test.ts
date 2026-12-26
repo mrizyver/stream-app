@@ -54,7 +54,9 @@ it('requests only the intended medium and releases a substituted input', async (
   const track = {stop: vi.fn(), getSettings: () => ({deviceId: 'other'})}
   getUserMedia.mockResolvedValue({getTracks: () => [track]})
   expect(await openDevice('camera')).toBe(track)
-  expect(getUserMedia).toHaveBeenCalledWith({video: {width: {ideal: 1280}, height: {ideal: 720}}})
+  expect(getUserMedia).toHaveBeenCalledWith({video: {
+    width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 30, max: 30},
+  }})
   expect(track.stop).not.toHaveBeenCalled()
   await expect(openDevice('mic', 'usb')).rejects.toThrow('selected microphone is unavailable')
   expect(getUserMedia).toHaveBeenLastCalledWith({

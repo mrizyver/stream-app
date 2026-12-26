@@ -1,0 +1,22 @@
+# Roomtone remote calls
+
+The room API and WebSocket coordinator run on Cloudflare Workers. New Roomtone clients use direct WebRTC between each pair of participants. Each participant needs a compatible desktop build configured for this same room API. The Mac used to deploy it can be offline.
+
+The client creates and joins a room with `transport: "p2p"`. The existing SQLite Durable Object admits up to five participants and relays offers, answers, ICE candidates and source metadata on `/signal`. The client sends its short-lived session token in the first WebSocket message. Heartbeats renew the seat, a dropped socket can reconnect for up to a minute and ending a room closes all its sockets. Invitations remain private and expire after 24 hours. Old clients can still create LiveKit rooms with the original API. Clients in one room must use the same transport.
+
+Remote peers use [free Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/faq/) at `stun:stun.cloudflare.com:3478`. There is no TURN fallback. Direct peers can learn one another's network addresses. If a pair cannot connect, try another network. P2P calls consume no LiveKit media quota. Each sender uploads one copy per other participant. With three people and a 1080p30 share, allow roughly 20 Mbps of stable upload on the sharing computer.
+
+Under **Call settings → Video quality**, select 480p or 720p for cameras, up to 1080p for the screen and 15, 24, 30 or 60 FPS. Actual output depends on the source, encoder and link. Automatic adjustment protects audio, reduces or pauses cameras first and then reduces or pauses the shared video per viewer. The app groups screen and app audio for WebRTC synchronization. Stopping screen sharing leaves independently selected app audio running.
+
+## Launch and verify
+
+From the repository root with Node 22.20.0 and the installed dependencies run these commands.
+
+```sh
+npm run build
+npm start
+```
+
+Enter a name, create a room and copy the invitation. The link opens the invitation page or can be pasted into the desktop app. The invite is a private bearer credential. Both `npm start` and packaged builds default to the URL in `remote.json`. Set `ROOMTONE_PACKAGE_SERVER` at build time or `ROOMTONE_SERVER` at launch to override it. The separate `npm run dev` command starts a local coordinator. Use `npm run start:remote` to explicitly select the hosted service even when your shell has a local override.
+
+Run `npm run test:remote` for the silent hosted check. It builds the app, creates a temporary hosted room, joins two muted Electron clients with isolated profiles, checks direct ICE paths, synthetic video and four distinct audio signals, closes the room and verifies that the closed invitation returns HTTP 404. Use `npm run e2e` for the isolated local suite. Set `ROOMTONE_TEST_UDP=1` to include a local UDP bottleneck test on a machine with a non-loopback IPv4 interface.

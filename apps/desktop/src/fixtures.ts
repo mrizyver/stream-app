@@ -67,9 +67,22 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
   const labels = returnOnly ? ['Call return'] : ['Mic A', 'Mic B', 'Movie audio']
   const inputs = await Promise.all(labels.map(() => createPCM(context)))
   const canvas = document.createElement('canvas')
-  canvas.width = 640
-  canvas.height = 360
+  const options = window as Window & {fullResolutionMovie?: boolean; movieMotion?: boolean}
+  canvas.width = options.fullResolutionMovie ? 1920 : 640
+  canvas.height = options.fullResolutionMovie ? 1080 : 360
   const draw = canvas.getContext('2d')!
+  const texture = document.createElement('canvas')
+  if (options.movieMotion) {
+    texture.width = Math.floor(canvas.width / 3)
+    texture.height = Math.floor(canvas.height / 3)
+    const ctx = texture.getContext('2d')!
+    const pixels = ctx.createImageData(texture.width, texture.height)
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = Math.random() * 100
+      pixels.data[i + 3] = 255
+    }
+    ctx.putImageData(pixels, 0, 0)
+  }
   const video = canvas.captureStream(30).getVideoTracks()[0]
   const start = context.currentTime
   const timestamps: number[] = []
@@ -100,7 +113,12 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     if (Math.floor(number / 30) !== Math.floor(lastVideo / 30)) timestamps.push(Date.now())
     lastVideo = number
     draw.fillStyle = number % 30 < 3 ? 'white' : '#162d45'
-    draw.fillRect(0, 0, 640, 360)
+    draw.fillRect(0, 0, canvas.width, canvas.height)
+    if (options.movieMotion && number % 30 >= 3) {
+      const x = number * 4 % texture.width
+      draw.drawImage(texture, x, 0, canvas.width / 2, canvas.height / 2)
+      draw.drawImage(texture, x - texture.width, 0, canvas.width / 2, canvas.height / 2)
+    }
     draw.fillStyle = '#ff9258'
     draw.font = 'bold 84px monospace'
     draw.fillText(String(number).padStart(6, '0'), 155, 204)
@@ -122,7 +140,10 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
       })
     }
     if (returnOnly) video.stop()
-    else await call.publish({id: pair, kind: 'share', label: 'Movie', pair}, video)
+    else {
+      await call.publish({id: pair, kind: 'share', label: 'Movie', pair}, video)
+      await call.enablePlayback(pair)
+    }
   } catch (error) {
     stop()
     throw error

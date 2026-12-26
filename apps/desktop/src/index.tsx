@@ -3,16 +3,18 @@ import {createRoot} from 'react-dom/client'
 import {Call} from './session'
 import {defaultMix, parseInvite, type Device, type JoinReply, type RoomReply} from './contracts'
 import {level} from './playback'
-import {RoomEvent} from 'livekit-client'
-import {DevicePreview} from './preview'
+import {DevicePreview, type PreviewInputs} from './preview'
 import {defaultDevice, deviceName, deviceChoices, selectedInput} from './devices'
 import {describeError, ErrorBar, type Problem} from './errors'
 import {availableChoice, layouts, Preferences, recentApp, type Layout} from './preferences'
+import {cameraHeights, frameRates, shareHeights, type VideoSettings} from './quality'
 import {IconButton, soundIcon} from './controls'
 import {AppWindow, AudioLines, Check, Copy, DoorOpen, Grid2X2, Headphones, LayoutPanelTop, Mic, MicOff, MonitorUp,
   PanelRight, PhoneOff, Plus, RefreshCw, Settings, SlidersHorizontal, Square, Trash2, Video as VideoIcon, VideoOff, VolumeX, X} from 'lucide-react'
-import {Stage} from './stage'
+import {Stage, useSpeakers} from './stage'
+import {FloatingPip, PipControl} from './floating-pip'
 import {SharePicker} from './share-picker'
+import {PlaybackGrants} from './share-controls'
 import './style.css'
 
 const desktop = window.desktop
@@ -44,7 +46,7 @@ function Mixer({call, outputs, defaultOutput}: {call: Call; outputs: Device[]; d
   return <>
     <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
       change={id => call.chooseOutput(id)}/></label>
-    {[...call.room.remoteParticipants.values()].map(person => {
+    {[...call.participants.values()].map(person => {
       const sources = [...call.incoming.values()].filter(item =>
         item.key.startsWith(person.identity + '/') && item.playback)
       return <section key={person.identity}>
@@ -109,14 +111,18 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
   const camera = sources.find(item => item.source.kind === 'camera')
   const mics = sources.filter(item => item.source.kind === 'mic')
   const share = sources.find(item => item.source.kind === 'share')
+  const speakers = useSpeakers(call)
   const mic = selectedInput(devices, 'mic', preferences.history.mic)
   const cam = selectedInput(devices, 'camera', preferences.history.camera)
   const inputs = deviceChoices(devices, 'mic')
   const selectedApp = apps.find(item => item.id === appId)
+  const changeVideo = (changes: Partial<VideoSettings>) => run(async () => {
+    await call.setVideoSettings({...call.videoSettings, ...changes})
+  })
 
   return <div className="workspace">
     <div className="call-content">
-      <Stage call={call} layout={layout}/>
+      <Stage call={call} layout={layout} speakers={speakers}/>
       <aside hidden={!panel} aria-label={panel} id="call-panel">
         <div className="heading">
           <h2>{panel === 'Audio' ? 'Incoming audio' : panel}</h2>
@@ -138,6 +144,36 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
           </label>
           <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
             change={id => call.chooseOutput(id)}/></label>
+          <fieldset className="video-settings" disabled={busy}>
+            <legend>Video quality</legend>
+            <label>Camera resolution
+              <select value={call.videoSettings.camera} onChange={event => changeVideo({
+                camera: Number(event.target.value) as VideoSettings['camera'],
+              })}>
+                {cameraHeights.map(height => <option key={height} value={height}>{height}p</option>)}
+              </select>
+            </label>
+            <label>Screen share resolution
+              <select value={call.videoSettings.share} onChange={event => changeVideo({
+                share: Number(event.target.value) as VideoSettings['share'],
+              })}>
+                {shareHeights.map(height => <option key={height} value={height}>{height}p</option>)}
+              </select>
+            </label>
+            <label>Frame rate
+              <select value={call.videoSettings.fps} onChange={event => changeVideo({
+                fps: Number(event.target.value) as VideoSettings['fps'],
+              })}>
+                {frameRates.map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
+              </select>
+            </label>
+            <label className="adaptive-video">
+              <input type="checkbox" checked={call.videoSettings.adaptive}
+                onChange={event => changeVideo({adaptive: event.target.checked})}/>
+              Adjust quality to connection
+            </label>
+            <small role="status">{call.videoStatus}</small>
+          </fieldset>
           {hostButtons && <section className="row"><h3>Room</h3>{hostButtons}</section>}
         </>}
         {panel === 'Sources' && <div className="sender">
@@ -198,12 +234,13 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
               disabled={!publication || busy} onClick={() => run(() => call.mute(source.id))}/>}
             <IconButton icon={Trash2} label="Remove" onClick={() => call.remove(source.id)}/>
           </div>)}
+          {share && <PlaybackGrants call={call} shareId={share.source.id}/>}
         </div>}
       </aside>
     </div>
     <div className="call-bar">
       <div className="room-info">
-        <span>{call.room.state} · {call.room.remoteParticipants.size + 1} people</span>
+        <span>{call.state} · {call.participants.size + 1} people</span>
         {inviteButtons}
       </div>
       <div className="controls" role="group" aria-label="Call controls">
@@ -229,6 +266,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
             if (share) call.remove(share.source.id)
             else setPicker(true)
           }}/>
+        {share && <PipControl key={share.source.id} call={call} lastSpeaker={speakers.last}/>}
         <IconButton icon={DoorOpen} label="Leave" className="leave" onClick={() => call.close()}/>
         {desktop.testMode && ([false, true] as const).map(returnOnly => <IconButton key={String(returnOnly)} disabled={busy}
           icon={returnOnly ? AudioLines : VideoIcon} label={returnOnly ? 'Test return' : 'Test movie'}
@@ -252,6 +290,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
 
 function App() {
   const [preferences] = useState(() => new Preferences())
+  const [previews] = useState<PreviewInputs>(() => new Map())
   const [name, setName] = useState(preferences.name)
   const [invite, setInvite] = useState('')
   const [host, setHost] = useState('')
@@ -289,11 +328,10 @@ function App() {
     if (call && desktop.testMode) {
       import('./fixtures').then(({probe, measureMovie}) => {
         Object.assign(window, {probe: () => probe(call), testInvite: link,
-          measureMovie: () => measureMovie(call), reconnect: async () => {
-            const ready = new Promise<void>(resolve => call.room.once(RoomEvent.Reconnected, () => resolve()))
-            await call.room.simulateScenario('full-reconnect')
-            await ready
-          }})
+          measureMovie: () => measureMovie(call), reconnect: () => call.reconnect(),
+          testBandwidth: (...args: Parameters<Call['testBandwidth']>) => call.testBandwidth(...args),
+          testBandwidthState: (...args: Parameters<Call['testBandwidthState']>) => call.testBandwidthState(...args),
+        })
       })
     }
     let active = true
@@ -312,12 +350,14 @@ function App() {
     }
   }, [call, link])
   async function join(create: boolean) {
+    if (busy) return
     setBusy(true)
     const session = new Call(() => redraw(n => n + 1), report, preferences)
     try {
-      const room = create ? await desktop.request<RoomReply>('rooms', {}) : undefined
+      await Promise.all([...previews.values()].map(preview => preview.ready))
+      const room = create ? await desktop.request<RoomReply>('rooms', {transport: 'p2p'}) : undefined
       const code = room?.invite ?? parseInvite(invite, desktop.inviteOrigin)
-      const request = {name, invite: code, retryKey: crypto.randomUUID()}
+      const request = {transport: 'p2p', name, invite: code, retryKey: crypto.randomUUID()}
       const reply = await desktop.request<JoinReply>('join', request).catch(error => {
         if (!/fetch failed|timed out|timeout|network error/i.test(String(error))) throw error
         return desktop.request<JoinReply>('join', request)
@@ -331,6 +371,10 @@ function App() {
         setCall(undefined)
         setHost('')
       })
+      for (const [kind, preview] of previews) {
+        const track = preview.take()
+        if (track) void session.add(kind, preview.device, track).catch(report)
+      }
     } catch (error) {
       session.close()
       report(error)
@@ -354,9 +398,9 @@ function App() {
         <button type="submit" className="primary" disabled={busy || !name.trim() || !invite.trim()}>Join room</button>
         <button type="button" disabled={busy || !name.trim()} onClick={() => join(true)}>Create a room</button>
       </div>
-      <small>Camera and microphone start off.</small>
       </div>
-      {!busy && <DevicePreview devices={devices} output={output} preferences={preferences} choose={choose} onError={report}/>}
+      <DevicePreview devices={devices} output={output} preferences={preferences} choose={choose}
+        inputs={previews} busy={busy} onError={report}/>
     </form> : <CallView call={call} choose={choose} devices={devices} outputs={outputs} defaultOutput={defaultOutput} report={report}
       inviteButtons={
         <IconButton icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy invite'} tip="Copy invite"
@@ -370,4 +414,5 @@ function App() {
       </>}/>}
   </>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+const floating = new URLSearchParams(location.search).get('pip') === '1'
+createRoot(document.getElementById('root')!).render(floating ? <FloatingPip/> : <App/>)

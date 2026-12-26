@@ -1,4 +1,4 @@
-import {test, expect, _electron as electron, type ElectronApplication, type Page} from '@playwright/test'
+import {test, expect, _electron as electron, type ElectronApplication, type Locator, type Page} from '@playwright/test'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -16,7 +16,6 @@ declare global {
     movieTimestamps: number[]
     finishPreview: () => void
     previewTrack: MediaStreamTrack
-    lobbyTrack: MediaStreamTrack
     capturedTracks: MediaStreamTrack[]
   }
 }
@@ -40,6 +39,19 @@ async function openClient(profile: string, invite?: string) {
   }
 }
 
+async function watchCaptures(page: Page) {
+  await page.evaluate(() => {
+    window.capturedTracks = []
+    const devices = navigator.mediaDevices
+    const capture = devices.getUserMedia.bind(devices)
+    Object.defineProperty(devices, 'getUserMedia', {value: async (constraints: MediaStreamConstraints) => {
+      const stream = await capture(constraints)
+      window.capturedTracks.push(...stream.getTracks())
+      return stream
+    }})
+  })
+}
+
 test('preferences survive restart and fall back without overwriting a disconnected choice', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'roomtone-settings-'))
   let client: ElectronApplication | undefined
@@ -47,9 +59,11 @@ test('preferences survive restart and fall back without overwriting a disconnect
     client = await openClient(profile)
     const first = await client.firstWindow()
     await first.getByLabel('Your name').fill('Alex')
+    await first.getByLabel('Your name').blur()
     const output = first.getByLabel('Output', {exact: true})
     const button = first.getByRole('button', {name: 'Preview camera', exact: true})
-    await button.hover()
+    await first.getByLabel('Preview camera device').press('Tab')
+    await expect(button).toBeFocused()
     expect(await button.evaluate(el => getComputedStyle(el, '::after').content)).toBe('"Preview camera"')
     expect(await first.locator('button').allTextContents()).toEqual(['Join room', 'Create a room', '', '', ''])
     // Let the initial enumeration finish before replacing the list with simulated outputs.
@@ -100,9 +114,10 @@ test('preferences survive restart and fall back without overwriting a disconnect
   }
 })
 
-test('permission denial, canceled preview and late capture leave the lobby usable', async () => {
+test('permission retry and canceled preview allow both active devices to carry into a new room', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'roomtone-preview-'))
   let client: ElectronApplication | undefined
+  let guest: ElectronApplication | undefined
   try {
     client = await openClient(profile, 'roomtone://join/' + 'a'.repeat(32))
     const page = await client.firstWindow()
@@ -142,22 +157,43 @@ test('permission denial, canceled preview and late capture leave the lobby usabl
     await expect(page.locator('video')).toHaveCount(0)
     await expect(page.getByRole('alert')).toHaveCount(0)
     await page.evaluate(() => Reflect.deleteProperty(navigator.mediaDevices, 'getUserMedia'))
+    await watchCaptures(page)
     await button('Preview camera').click()
     await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
-    await page.evaluate(() => {
-      window.lobbyTrack = (document.querySelector('video')!.srcObject as MediaStream).getVideoTracks()[0]
-    })
+    await button('Preview microphone').click()
+    await page.waitForFunction(() => window.capturedTracks.length === 2)
     await page.getByLabel('Your name').fill('Alex')
+    await button('Join room').click()
+    await expect(page.getByRole('alert')).toContainText('Invalid or expired invite')
+    await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
+    await expect(button('Stop microphone')).toBeVisible()
+    await button('Dismiss').click()
     await button('Create a room').click()
     await expect(button('Copy invite')).toBeVisible()
-    expect(await page.evaluate(() => window.lobbyTrack.readyState)).toBe('ended')
-    await expect(page.locator('video, meter')).toHaveCount(0)
-    await expect(button('Turn camera on')).toBeVisible()
-    await expect(button('Turn microphone on')).toBeVisible()
+    await expect(button('Turn camera off')).toBeVisible()
+    await expect(button('Mute microphones')).toBeVisible()
+    await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
+    expect(await page.evaluate(() =>
+      (document.querySelector('video')!.srcObject as MediaStream).getVideoTracks()[0] === window.capturedTracks[0]))
+      .toBe(true)
+    expect(await page.evaluate(() => window.capturedTracks.map(track => [track.kind, track.readyState]))).toEqual([
+      ['video', 'live'], ['audio', 'live'],
+    ])
+    await page.waitForFunction(() => window.testInvite)
+    guest = await openClient(join(profile, 'guest'), await page.evaluate(() => window.testInvite))
+    const listener = await guest.firstWindow()
+    await listener.getByLabel('Your name').fill('Bea')
+    await listener.getByRole('button', {name: 'Join room', exact: true}).click()
+    await expect(listener.locator('video')).toHaveJSProperty('videoWidth', 1280, {timeout: 15000})
+    await listener.getByRole('button', {name: 'Audio', exact: true}).click()
+    await expect(listener.locator('[data-source]')).toHaveCount(1)
     await button('Leave').click()
+    await expect(listener.locator('video, [data-source]')).toHaveCount(0)
     await expect(button('Preview camera')).toBeVisible()
     await expect(page.locator('video, meter')).toHaveCount(0)
+    expect(await page.evaluate(() => window.capturedTracks.map(track => track.readyState))).toEqual(['ended', 'ended'])
   } finally {
+    await guest?.close()
     await client?.close()
     await rm(profile, {recursive: true, force: true, maxRetries: 3})
   }
@@ -171,16 +207,7 @@ test('repeated calls release live sources and reset host controls without losing
     const page = await client.firstWindow()
     const button = (name: string) => page.getByRole('button', {name, exact: true})
     await page.getByLabel('Your name').fill('Alex')
-    await page.evaluate(() => {
-      window.capturedTracks = []
-      const devices = navigator.mediaDevices
-      const capture = devices.getUserMedia.bind(devices)
-      Object.defineProperty(devices, 'getUserMedia', {value: async (constraints: MediaStreamConstraints) => {
-        const stream = await capture(constraints)
-        window.capturedTracks.push(...stream.getTracks())
-        return stream
-      }})
-    })
+    await watchCaptures(page)
     for (let cycle = 0; cycle < 3; cycle++) {
       await button('Create a room').click()
       await expect(button('Copy invite')).toBeVisible()
@@ -204,16 +231,165 @@ test('repeated calls release live sources and reset host controls without losing
       expect(await page.evaluate(() => window.capturedTracks.map(track => track.readyState)))
         .toEqual(Array(2 * (cycle + 1)).fill('ended'))
     }
+    await button('Preview camera').click()
+    await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
+    await button('Stop camera').click()
+    await button('Preview microphone').click()
+    await page.waitForFunction(() => window.capturedTracks.length === 8)
     await button('Join room').click()
+    await expect(button('Mute microphones')).toBeVisible()
+    await expect(button('Turn camera on')).toBeVisible()
+    expect(await page.evaluate(() => window.capturedTracks.filter(track => track.readyState === 'live')
+      .map(track => track.kind))).toEqual(['audio'])
     await button('Call settings').click()
     await expect(button('End room')).toHaveCount(0)
     await expect(button('Replace invite')).toHaveCount(0)
     await expect(page.locator('video, meter')).toHaveCount(0)
     await expect(page.getByRole('alert')).toHaveCount(0)
+    await button('Leave').click()
+    await expect(button('Preview microphone')).toBeVisible()
+    expect(await page.evaluate(() => window.capturedTracks.every(track => track.readyState === 'ended'))).toBe(true)
   } finally {
     await client?.close()
     await rm(profile, {recursive: true, force: true, maxRetries: 3})
   }
+})
+
+async function withPair(run: (host: Page, guest: Page, hostClient: ElectronApplication) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), 'roomtone-pair-'))
+  const clients: ElectronApplication[] = []
+  async function joinRoom(name: string, invite?: string) {
+    const client = await openClient(join(root, name), invite)
+    clients.push(client)
+    const page = await client.firstWindow()
+    page.setDefaultTimeout(10000)
+    await page.getByLabel('Your name').fill(name)
+    await page.getByRole('button', {name: invite ? 'Join room' : 'Create a room', exact: true}).click()
+    await page.waitForFunction(() => window.testInvite && typeof window.probe === 'function')
+    return page
+  }
+  try {
+    const host = await joinRoom('Alex')
+    const guest = await joinRoom('Bea', await host.evaluate(() => window.testInvite))
+    await expect(host.getByText('connected · 2 people')).toBeVisible()
+    await run(host, guest, clients[0])
+  } finally {
+    await Promise.allSettled(clients.map(client => client.close()))
+    await rm(root, {recursive: true, force: true, maxRetries: 3})
+  }
+}
+
+async function expectMovingVideo(video: Locator) {
+  await expect(video).toHaveCount(1)
+  const frames = () => video.evaluate(element => (element as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames)
+  const initial = await frames()
+  await expect.poll(frames, {timeout: 15000}).toBeGreaterThan(initial + 2)
+}
+
+test('screen and app audio start and stop independently in either order', async () => {
+  await withPair(async (host, guest, hostClient) => {
+    // Replace only the OS capture boundaries. The worklet, WebRTC and receiver mixer stay real.
+    await hostClient.evaluate(({ipcMain}) => {
+      for (const name of ['screens', 'select-screen', 'apps', 'start-capture', 'stop-capture']) {
+        ipcMain.removeHandler(name)
+      }
+      ipcMain.handle('screens', () => ({ok: true, value: [{id: 'window:1:0', label: 'Presentation', thumbnail: ''}]}))
+      ipcMain.handle('select-screen', () => ({ok: true}))
+      ipcMain.handle('apps', () => ({ok: true, value: [{id: '42', label: 'Player'}]}))
+      const samples = new Float32Array(960 * 2)
+      for (let frame = 0; frame < 960; frame++) {
+        samples[frame * 2] = samples[frame * 2 + 1] = 0.16 * Math.sin(2 * Math.PI * 1100 * frame / 48000)
+      }
+      let timer: ReturnType<typeof setInterval>
+      ipcMain.handle('start-capture', ({sender}, id: string, target: string) => {
+        if (target !== '42') return {ok: false, error: 'Unexpected app'}
+        timer = setInterval(() => sender.send('samples', id, samples.buffer), 20)
+        sender.once('destroyed', () => clearInterval(timer))
+        return {ok: true}
+      })
+      ipcMain.handle('stop-capture', () => {
+        clearInterval(timer)
+        return {ok: true}
+      })
+    })
+    await host.evaluate(() => {
+      Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+        value: () => navigator.mediaDevices.getUserMedia({video: true}),
+      })
+    })
+    const button = (name: string) => host.getByRole('button', {name, exact: true})
+    const startScreen = async () => {
+      await button('Share screen').click()
+      await host.getByRole('radio', {name: 'Presentation'}).check()
+      await button('Start sharing').click()
+      await expectMovingVideo(guest.locator('video'))
+    }
+    const expectAudio = async () => {
+      await expect.poll(() => guest.evaluate(() => {
+        const rows = window.probe()
+        return rows.length === 1 && rows[0].label === 'Player' && rows[0].playing && rows[0].tones[3] > 0.06
+      }), {timeout: 12000}).toBe(true)
+    }
+    const startAudio = async () => {
+      await button('App audio').click()
+      await host.getByLabel('Application', {exact: true}).selectOption({label: 'Player'})
+      await button('Share app audio').click()
+      await expectAudio()
+    }
+    const stopAudio = async () => {
+      await host.locator('[data-sending="Player"]').getByRole('button', {name: 'Remove'}).click()
+      await expect.poll(() => guest.evaluate(() => window.probe().length)).toBe(0)
+    }
+    const stopScreen = async () => {
+      await button('Stop sharing').click()
+      await expect(guest.locator('video')).toHaveCount(0)
+    }
+    await button('Sources').click()
+    await startAudio()
+    await startScreen()
+    await expectAudio()
+    await stopScreen()
+    await expectAudio()
+    await stopAudio()
+    await startScreen()
+    await startAudio()
+    await expectMovingVideo(guest.locator('video'))
+    await stopAudio()
+    await expectMovingVideo(guest.locator('video'))
+    await stopScreen()
+  })
+})
+
+test('simultaneous camera and microphone starts deliver a single live feed in each direction', async () => {
+  await withPair(async (host, guest) => {
+    const pages = [host, guest]
+    const click = (page: Page, name: string) => page.getByRole('button', {name, exact: true}).click()
+    const remoteCamera = (page: Page) => page.locator('figure[aria-label="' + (page === host ? 'Bea' : 'Alex') + '"] video')
+    const expectMic = async (page: Page) => {
+      await expect.poll(() => page.evaluate(() => {
+        const rows = window.probe()
+        return rows.length === 1 && rows[0].playing && rows[0].rms > 0.001
+      }), {timeout: 12000, intervals: [100]}).toBe(true)
+    }
+    await Promise.all(pages.map(page => click(page, 'Turn camera on')))
+    await Promise.all(pages.map(page => click(page, 'Turn microphone on')))
+    await Promise.all(pages.map(async page => {
+      await click(page, 'Audio')
+      await expect(page.locator('[data-source]')).toHaveCount(1)
+      await expect(page.locator('figure[data-kind=person] video')).toHaveCount(2)
+      await expectMovingVideo(remoteCamera(page))
+      await expectMic(page)
+    }))
+    await click(host, 'Turn camera off')
+    await expect(remoteCamera(guest)).toHaveCount(0)
+    await Promise.all(pages.map(expectMic))
+    await click(host, 'Turn camera on')
+    await Promise.all(pages.map(async page => {
+      await expect(page.locator('figure[data-kind=person] video')).toHaveCount(2)
+      await expectMovingVideo(remoteCamera(page))
+      await expectMic(page)
+    }))
+  })
 })
 
 test('silent room with independent mixes, recovery and five participants', async () => {
@@ -253,6 +429,7 @@ test('silent room with independent mixes, recovery and five participants', async
       await expect(page.getByLabel('Microphone level')).toBeVisible()
       await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
       await page.getByRole('button', {name: 'Stop microphone', exact: true}).click()
+      await page.getByRole('button', {name: 'Stop camera', exact: true}).click()
       await page.getByRole('button', {name: 'Test speaker', exact: true}).click()
       await expect(page.getByRole('button', {name: 'Test speaker', exact: true})).toBeVisible()
     }
@@ -275,7 +452,7 @@ test('silent room with independent mixes, recovery and five participants', async
     await expect(page.getByRole('button', {name: 'Copy invite', exact: true})).toBeVisible({timeout: 15000})
     await page.waitForFunction(() => window.testInvite && typeof window.probe === 'function')
     const configs = await page.evaluate(() => (window as Window & {configurations?: RTCConfiguration[]}).configurations!)
-    expect(configs.length).toBeGreaterThan(0)
+    if (invite) expect(configs.length).toBeGreaterThan(0)
     expect(configs.flatMap(config => config.iceServers ?? [])).toEqual([])
     return page
   }
@@ -456,7 +633,7 @@ test('silent room with independent mixes, recovery and five participants', async
     const replacement = await sender.evaluate(() => window.testInvite)
     const tryJoin = (code: string) => sender.evaluate(async link => {
       try {
-        await window.desktop.request('join', {invite: link.split('/').pop()!, name: 'Guest'})
+        await window.desktop.request('join', {transport: 'p2p', invite: link.split('/').pop()!, name: 'Guest'})
         return 'Joined'
       } catch (error) {
         return String(error)
@@ -471,6 +648,13 @@ test('silent room with independent mixes, recovery and five participants', async
     await panel(fourth, 'Audio')
     await panel(fifth, 'Audio')
     for (const page of participants) {
+      // Five local clients encode 20 camera streams. Use the low-bandwidth
+      // profile here; the dedicated three-client test checks 720p and 1080p.
+      await panel(page, 'Call settings')
+      await page.getByLabel('Camera resolution').selectOption('480')
+      await page.getByLabel('Frame rate').selectOption('15')
+      await page.getByLabel('Adjust quality to connection').uncheck()
+      await panel(page, page === sender ? 'Sources' : 'Audio')
       await page.getByRole('button', {name: 'Turn camera on', exact: true}).click()
       await expect(page.locator('figure[data-kind=person] video').first()).toBeVisible()
       await page.getByRole('button', {name: 'Test return', exact: true}).click()

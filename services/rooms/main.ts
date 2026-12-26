@@ -12,7 +12,7 @@ const {
   ROOM_TRUST_LOOPBACK_PROXY = '0',
 } = process.env
 
-if (!url || !apiKey || !apiSecret) {
+if ((url || apiKey || apiSecret) && (!url || !apiKey || !apiSecret)) {
   throw new Error('Set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET')
 }
 const port = Number(PORT)

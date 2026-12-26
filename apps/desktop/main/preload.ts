@@ -13,6 +13,11 @@ function listen(channel:string,fn:(...args:any[])=>void){
   return ()=>ipcRenderer.removeListener(channel,handler)
 }
 const bridge:Bridge={
+  setFloatingPip:enabled=>invoke('pip-enable',enabled),
+  updatePip:snapshot=>invoke('pip-update',snapshot),
+  onPipEvent:fn=>listen('pip-event',fn),
+  playPause:()=>invoke('play-pause'),
+  requestPlaybackAccess:()=>invoke('playback-access'),
   request:(route,data)=>invoke('rooms',route,data),
   copyInvite:link=>invoke('copy-invite',link),
   requestAccess:kind=>invoke('request-access',kind),

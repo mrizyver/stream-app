@@ -1,4 +1,5 @@
 import type {Device} from './contracts'
+import {cameraHeights, defaultVideoSettings, frameRates, shareHeights} from './quality'
 
 export const preferencesKey = 'roomtone.preferences.v1'
 const limit = 8
@@ -30,6 +31,7 @@ export class Preferences {
   name = ''
   layout: Layout = 'Auto'
   speakersMuted = false
+  videoSettings = {...defaultVideoSettings}
   readonly history: Record<Choice, string[]> = {
     mic: [], camera: [], output: [], app: [], screen: [],
   }
@@ -41,6 +43,11 @@ export class Preferences {
       if (typeof saved.name === 'string') this.name = saved.name.slice(0, 64)
       if (layouts.includes(saved.layout)) this.layout = saved.layout
       this.speakersMuted = saved.speakersMuted === true
+      const video = saved.videoSettings
+      if (cameraHeights.includes(video?.camera)) this.videoSettings.camera = video.camera
+      if (shareHeights.includes(video?.share)) this.videoSettings.share = video.share
+      if (frameRates.includes(video?.fps)) this.videoSettings.fps = video.fps
+      if (typeof video?.adaptive === 'boolean') this.videoSettings.adaptive = video.adaptive
       for (const key of choices) {
         const values = saved.history?.[key]
         if (Array.isArray(values)) {
@@ -81,6 +88,7 @@ export class Preferences {
     try {
       this.storage.setItem(preferencesKey, JSON.stringify({
         name: this.name, layout: this.layout, speakersMuted: this.speakersMuted, history: this.history, gains: [...this.gains],
+        videoSettings: this.videoSettings,
       }))
     } catch {
       // Keep using the in-memory preferences when storage is disabled or full.

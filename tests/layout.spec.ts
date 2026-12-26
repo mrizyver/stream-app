@@ -23,6 +23,7 @@ const test = base.extend<{openClient: OpenClient}>({
         expect(await client.evaluate(({BrowserWindow}) =>
           BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
         await page.getByLabel('Your name').fill(name)
+        await page.getByLabel('Your name').blur()
         await button(page, invite ? 'Join room' : 'Create a room').click()
         await page.waitForFunction(() => window.testInvite)
         return {client, page}
@@ -32,6 +33,163 @@ const test = base.extend<{openClient: OpenClient}>({
       await rm(root, {recursive: true, force: true, maxRetries: 3})
     }
   },
+})
+
+// Use a single real call for the visual baselines. Only the time-varying media
+// is frozen, so the app still lays out the actual tiles, controls and mixer.
+test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
+  const {page: host} = await openClient('Alex')
+  const invite = await host.evaluate(() => window.testInvite)
+  for (const name of ['Bea', 'Chris', 'Drew']) await openClient(name, invite)
+  const {page, client} = await openClient('Eli', invite)
+  await expect(page.getByText('connected · 5 people')).toBeVisible()
+  await page.setViewportSize({width: 1230, height: 820})
+  await button(host, 'Turn camera on').click()
+  await button(host, 'Test movie').click()
+  await button(host, 'Playback access').click()
+  const access = host.getByRole('group', {name: 'Playback access'})
+  await expect(access).toBeVisible()
+  await button(host, 'Revoke playback control for Eli').click()
+  await expect(button(host, 'Allow playback control for Eli')).toBeVisible()
+  await host.mouse.move(0, 0)
+  await expect(access).toHaveScreenshot('playback-access.png', {scale: 'css', animations: 'disabled'})
+  await button(page, 'Audio').click()
+  await page.locator('[data-source="Mic B"]').getByRole('button', {name: 'Mute', exact: true}).click()
+  await page.getByLabel('Movie audio volume').fill('30')
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices
+    Object.defineProperty(devices, 'enumerateDevices', {value: async () => [
+      {kind: 'audiooutput', deviceId: 'default', label: 'Default - Studio Headphones • USB Audio Interface'},
+    ]})
+    devices.dispatchEvent(new Event('devicechange'))
+  })
+  await expect(page.getByLabel('Output', {exact: true}).locator('option').first()).toHaveText('Studio Headphones • USB Audio Interface')
+  const share = page.locator('figure[data-kind=share]')
+  await expect(button(page, 'Playback access required')).toBeVisible()
+  await expect(page.locator('figure[data-kind=person]')).toHaveCount(5)
+  await expect(page.locator('video')).toHaveCount(2)
+  await expect(page.locator('figure[data-speaking=true]')).toHaveAttribute('aria-label', 'Alex', {timeout: 15000})
+  const freezeMedia = () => page.evaluate(() => {
+    for (const video of document.querySelectorAll('video')) {
+      if (video.poster) continue
+      video.srcObject = null
+      const canvas = document.createElement('canvas')
+      canvas.width = 640
+      canvas.height = 360
+      const ctx = canvas.getContext('2d')!
+      const camera = video.closest('figure')?.dataset.kind === 'person'
+      ctx.fillStyle = camera ? '#334e53' : '#162d45'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.fillStyle = '#ff9258'
+      if (camera) {
+        ctx.beginPath()
+        ctx.arc(320, 180, 90, 0, Math.PI * 1.5)
+        ctx.fill()
+      } else {
+        ctx.font = 'bold 54px monospace'
+        ctx.textAlign = 'center'
+        ctx.fillText('000120', 320, 198)
+      }
+      video.poster = canvas.toDataURL()
+    }
+    for (const [index, meter] of [...document.querySelectorAll('meter')].entries()) {
+      if (Object.hasOwn(meter, 'value')) continue
+      meter.value = [0.6, 0, 0.3][index]
+      Object.defineProperty(meter, 'value', {set() {}})
+    }
+  })
+  await page.addStyleTag({content: 'button[aria-label^="Test "] { display: none }'})
+  await freezeMedia()
+  await share.focus()
+  await expect(button(page, 'Playback access required')).toHaveCSS('opacity', '1')
+  await expect(share).toHaveScreenshot('locked-playback.png', {scale: 'css', animations: 'disabled'})
+  await button(host, 'Allow playback control for Eli').click()
+  await host.keyboard.press('Escape')
+  await expect(share.locator('[data-playback-control]')).toBeVisible()
+  const screenshot = async (name: string) => {
+    await page.mouse.move(0, 0)
+    await freezeMedia()
+    await expect(page).toHaveScreenshot(name, {
+      scale: 'css', animations: 'disabled', maxDiffPixels: 40,
+    })
+  }
+  await button(page, 'Turn sound off').press('Tab')
+  await expect(button(page, 'Share screen')).toBeFocused()
+  await screenshot('presentation-and-mixer.png')
+
+  // Keep the OS display size and Space transition out of the screenshot.
+  // The actual fullscreen transition is exercised in the layout test below.
+  await client.evaluate(({BrowserWindow}) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents
+    contents.removeAllListeners('enter-html-full-screen')
+    contents.removeAllListeners('leave-html-full-screen')
+  })
+  await button(page, 'Fullscreen').click()
+  await expect(page.locator('.speaker-pip')).toBeVisible()
+  await button(page, 'Resize speaker').press('Shift+Equal')
+  await share.focus()
+  await screenshot('fullscreen-speaker.png')
+  await button(page, 'Exit fullscreen').click()
+  await expect(page.locator('.speaker-pip')).toHaveCount(0)
+
+  await page.setViewportSize({width: 850, height: 580})
+  const thumbnails = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 240
+    canvas.height = 135
+    const ctx = canvas.getContext('2d')!
+    return ['#273c50', '#645453', '#2b4642', '#334158', '#514566', '#3c4651'].map((color, i) => {
+      ctx.fillStyle = color
+      ctx.fillRect(0, 0, 240, 135)
+      ctx.fillStyle = '#ffffff22'
+      ctx.fillRect(0, 0, 240, 14)
+      ctx.fillRect(12, 24, 48, 98)
+      ctx.fillStyle = '#e5ecf2'
+      for (let row = 0; row < 6; row++) ctx.fillRect(72, 28 + row * 16, 130 - (row * 17 + i * 7) % 70, 5)
+      return canvas.toDataURL()
+    })
+  })
+  await client.evaluate(({ipcMain}, images) => {
+    ipcMain.removeHandler('screens')
+    ipcMain.handle('screens', () => ({ok: true, value: Array.from({length: 12}, (_, i) => ({
+      id: 'window:' + i + ':0',
+      label: ['Entire screen', 'Presentation', 'Project notes — Quarterly update and planning', 'Browser', 'Messages', 'Calendar'][i] ?? 'Window ' + (i + 1),
+      thumbnail: images[i % images.length],
+    }))}))
+  }, thumbnails)
+  await button(page, 'Share screen').click()
+  await page.getByRole('radio', {name: 'Presentation'}).check()
+  await expect(button(page, 'Start sharing')).toBeEnabled()
+  await screenshot('screen-picker.png')
+})
+
+test('call controls show a full-width tooltip above the toolbar on hover and keyboard focus', async ({openClient}) => {
+  const {page} = await openClient('Alex')
+  await page.setViewportSize({width: 850, height: 580})
+  const share = button(page, 'Share screen')
+  await share.hover()
+  const checkTooltip = async () => {
+    const tip = await share.evaluate(el => {
+      const style = getComputedStyle(el, '::after')
+      const width = parseFloat(style.width) + 2 * (parseFloat(style.paddingLeft) + parseFloat(style.borderLeftWidth))
+      return {
+        text: style.content,
+        width,
+        gap: -parseFloat(style.top) - parseFloat(style.height),
+        centerOffset: parseFloat(style.left) + new DOMMatrix(style.transform).m41 + (width - el.clientWidth) / 2,
+      }
+    })
+    expect(tip.text).toBe('"Share screen"')
+    expect(tip.width).toBeGreaterThan(60)
+    expect(tip.gap).toBeGreaterThan(0)
+    expect(tip.centerOffset).toBeCloseTo(0, 0)
+  }
+  await checkTooltip()
+  await page.mouse.move(0, 0)
+  await button(page, 'Turn sound off').press('Tab')
+  await expect(share).toBeFocused()
+  await checkTooltip()
 })
 
 test('layouts focus a presentation and fullscreen follows one speaker until sharing ends', async ({openClient}) => {
@@ -84,6 +242,42 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await expect(stage).toHaveAttribute('data-layout', 'grid')
   await expect(pip).toHaveCount(0)
   await expect.poll(() => guest.evaluate(() => !!document.fullscreenElement)).toBe(false)
+})
+
+test('the picker and long capture errors leave the call bar inside a short window', async ({openClient}) => {
+  const {client, page} = await openClient('Alex')
+  await page.setViewportSize({width: 850, height: 548})
+  const bar = page.locator('.call-bar')
+  const picker = page.getByRole('dialog', {name: 'Share screen'})
+  await client.evaluate(({ipcMain}) => {
+    ipcMain.removeHandler('screens')
+    ipcMain.handle('screens', () => ({ok: true, value: Array.from({length: 12}, (_, i) => ({
+      id: 'window:' + i + ':0', label: 'Window ' + i, thumbnail: '',
+    }))}))
+  })
+  await button(page, 'Call settings').click()
+  await button(page, 'Share screen').click()
+  await expect(picker.getByRole('radio')).toHaveCount(12)
+  const dialog = (await picker.boundingBox())!
+  expect(dialog.y + dialog.height).toBeLessThanOrEqual((await bar.boundingBox())!.y)
+  await button(page, 'Cancel').click()
+
+  await client.evaluate(({ipcMain}) => {
+    ipcMain.removeHandler('screens')
+    ipcMain.handle('screens', () => ({ok: false, error: 'Display unavailable\n'.repeat(26) + 'Try again'}))
+  })
+  await button(page, 'Share screen').click()
+  const alert = page.getByRole('alert')
+  await expect(alert).toContainText('Try again')
+  await expect(bar).toBeInViewport({ratio: 1})
+  await expect(page.locator('.stage')).toBeVisible()
+  await alert.press('End')
+  await expect.poll(() => alert.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(1)
+  await button(page, 'Expand (1)').click()
+  await expect(bar).toBeInViewport({ratio: 1})
+  await button(page, 'Dismiss').click()
+  await expect(bar).toBeInViewport({ratio: 1})
 })
 
 test('screen picker starts a video-only share without discovering audio apps', async ({openClient}) => {

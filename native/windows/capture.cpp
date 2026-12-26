@@ -7,6 +7,10 @@
 #include <audioclientactivationparams.h>
 #include <audiopolicy.h>
 #include <wrl/client.h>
+#ifdef _MSC_VER
+#include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Media.Control.h>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -254,10 +258,38 @@ DWORD processId(const std::string& value) {
     if (!pid || pid > MAXDWORD) throw "Invalid process ID";
     return static_cast<DWORD>(pid);
 }
+
+#ifdef _MSC_VER
+void playback(bool toggle) {
+    using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
+    winrt::init_apartment();
+    struct Uninitialize { ~Uninitialize() { winrt::uninit_apartment(); } } runtime;
+    const auto manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+    const auto session = manager.GetCurrentSession();
+    if (!session) throw "No active player";
+    const auto info = session.GetPlaybackInfo();
+    if (!info) throw "No active player with playback information";
+    const auto controls = info.Controls();
+    if (!controls || !controls.IsPlayPauseToggleEnabled())
+        throw "No active player with Play/Pause support";
+    if (toggle && !session.TryTogglePlayPauseAsync().get())
+        throw "The current player rejected Play/Pause";
+    std::puts(toggle ? "toggle" : "ready");
+}
+#endif
 } // namespace
 
 int main(int argc, char** argv) {
     try {
+#ifdef _MSC_VER
+        if (argc == 2) {
+            const std::string command(argv[1]);
+            if (command == "playback-access" || command == "play-pause") {
+                playback(command == "play-pause");
+                return 0;
+            }
+        }
+#endif
         check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "Initialize COM");
         struct Uninitialize { ~Uninitialize() { CoUninitialize(); } } com;
         if (argc == 2 && std::string(argv[1]) == "list") {
@@ -267,11 +299,20 @@ int main(int argc, char** argv) {
             const DWORD root = processId(argv[3]);
             capture(system ? root : processId(argv[2]), root, system);
         } else {
+#ifdef _MSC_VER
+            throw "Usage: audio-capture list | capture <id|system> <callRootPid> | playback-access | play-pause";
+#else
             throw "Usage: audio-capture list | capture <id|system> <callRootPid>";
+#endif
         }
         return 0;
     } catch (const char* error) {
         std::fprintf(stderr, "audio-capture: %s\n", error);
+#ifdef _MSC_VER
+    } catch (const winrt::hresult_error& error) {
+        std::fprintf(stderr, "audio-capture: Windows media control failed (0x%08lx)\n",
+            static_cast<unsigned long>(error.code().value));
+#endif
     } catch (...) {
         std::fprintf(stderr, "audio-capture: unexpected failure\n");
     }

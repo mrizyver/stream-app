@@ -1,7 +1,9 @@
 import AppKit
 import AVFoundation
 import CoreAudio
+import CoreGraphics
 import Darwin
+import IOKit.hidsystem
 
 struct Failure: Error, CustomStringConvertible {
     let description: String
@@ -372,6 +374,31 @@ final class Capture {
     }
 }
 
+#if !ROOMTONE_TEST
+func playPause() throws {
+    guard CGPreflightPostEventAccess() else {
+        throw Failure("Allow Roomtone in System Settings > Privacy & Security > Accessibility, then try Play/Pause again.")
+    }
+
+    // Build both events before posting so a construction failure cannot leave a key held down.
+    let events = try [NX_KEYDOWN, NX_KEYUP].map { state -> CGEvent in
+        let flags = Int(state) << 8
+        guard let event = NSEvent.otherEvent(
+            with: .systemDefined, location: .zero,
+            modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
+            timestamp: 0, windowNumber: 0, context: nil,
+            subtype: Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS),
+            data1: (Int(NX_KEYTYPE_PLAY) << 16) | flags, data2: -1
+        )?.cgEvent else {
+            throw Failure("Cannot create the macOS Play/Pause event. Restart Roomtone and try again.")
+        }
+        return event
+    }
+    for event in events { event.post(tap: .cghidEventTap) }
+    print("toggle")
+}
+#endif
+
 func fail(_ error: Error) -> Never {
     fputs("audio-capture: \(error)\n", stderr)
     exit(1)
@@ -386,6 +413,21 @@ let captureArguments = 5
 let captureArguments = 4
 #endif
 do {
+    #if !ROOMTONE_TEST
+    // Only the presenter can request permission. A remote command only
+    // preflights the existing grant and must never trigger the system prompt.
+    if args.count == 2, args[1] == "playback-access" {
+        guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
+            throw Failure("Accessibility permission required.")
+        }
+        print("ready")
+        exit(0)
+    }
+    if args.count == 2, args[1] == "play-pause" {
+        try playPause()
+        exit(0)
+    }
+    #endif
     if args.count == 2, args[1] == "list" {
         try listApps()
     } else if args.count == captureArguments, args[1] == "capture", let root = pid_t(args[3]), root > 1 {
@@ -396,6 +438,6 @@ do {
         catch { capture.stop(); throw error }
         withExtendedLifetime(capture) { dispatchMain() }
     } else {
-        throw Failure("Usage: audio-capture list | capture <id|system> <callRootPid>")
+        throw Failure("Usage: audio-capture list | playback-access | play-pause | capture <id|system> <callRootPid>")
     }
 } catch { fail(error) }

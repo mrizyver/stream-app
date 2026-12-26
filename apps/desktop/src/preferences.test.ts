@@ -1,6 +1,7 @@
 import {describe, expect, it, vi} from 'vitest'
 import {availableChoice, Preferences, preferencesKey, recentApp, remember} from './preferences'
-import {selectedInput} from './devices'
+import {cameraConstraints, selectedInput} from './devices'
+import {defaultVideoSettings} from './quality'
 
 function storage(initial = '{}') {
   let data = initial
@@ -32,7 +33,7 @@ describe('local device history', () => {
     expect(availableChoice(next.history.output, ['speakers'], '')).toBe('speakers')
     expect(availableChoice(next.history.output, [], '')).toBe('')
     expect(availableChoice(next.history.output, ['headphones', 'speakers'], '')).toBe('headphones')
-    expect(Object.keys(JSON.parse(disk.getItem(preferencesKey)!)).sort()).toEqual(['gains', 'history', 'layout', 'name', 'speakersMuted'])
+    expect(Object.keys(JSON.parse(disk.getItem(preferencesKey)!)).sort()).toEqual(['gains', 'history', 'layout', 'name', 'speakersMuted', 'videoSettings'])
   })
 
   it('honors an explicit default and deduplicates history', () => {
@@ -89,5 +90,25 @@ describe('local device history', () => {
     vi.mocked(disk.setItem).mockImplementation(() => { throw Error('Storage disabled') })
     prefs.choose('mic', 'new')
     expect(prefs.history.mic).toEqual(['new', 'usb', 'backup'])
+  })
+})
+
+describe('video preferences', () => {
+  it('restores camera and screen targets, frame rate and adaptive choice', () => {
+    const disk = storage()
+    const prefs = new Preferences(disk)
+    prefs.videoSettings = {camera: 480, share: 720, fps: 24, adaptive: false}
+    prefs.save()
+    const restored = new Preferences(disk)
+    expect(restored.videoSettings).toEqual(prefs.videoSettings)
+    expect(cameraConstraints(restored.videoSettings)).toEqual({
+      width: {ideal: 854}, height: {ideal: 480}, frameRate: {ideal: 24, max: 24},
+    })
+  })
+
+  it('defaults legacy settings and ignores invalid values independently', () => {
+    expect(new Preferences(storage()).videoSettings).toEqual(defaultVideoSettings)
+    const disk = storage('{"videoSettings":{"camera":1080,"share":480,"fps":"60","adaptive":0}}')
+    expect(new Preferences(disk).videoSettings).toEqual({...defaultVideoSettings, share: 480})
   })
 })

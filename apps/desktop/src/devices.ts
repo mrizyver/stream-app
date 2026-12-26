@@ -1,5 +1,6 @@
 import type {Device} from './contracts'
 import {availableChoice} from './preferences'
+import {defaultVideoSettings, type VideoSettings} from './quality'
 
 export function deviceName(device: MediaDeviceInfo) {
   return device.label.replace(/^Default\s*[-–:]\s*/i, '')
@@ -31,7 +32,15 @@ export class DevicePermissionError extends Error {
   }
 }
 
-export async function openDevice(kind: 'mic' | 'camera', id = 'default') {
+export function cameraConstraints(settings: VideoSettings): MediaTrackConstraints {
+  return {
+    width: {ideal: settings.camera === 720 ? 1280 : 854},
+    height: {ideal: settings.camera},
+    frameRate: {ideal: settings.fps, max: settings.fps},
+  }
+}
+
+export async function openDevice(kind: 'mic' | 'camera', id = 'default', settings = defaultVideoSettings) {
   const permission = kind === 'mic' ? 'microphone' : 'camera'
   try {
     await window.desktop.requestAccess(permission)
@@ -44,7 +53,7 @@ export async function openDevice(kind: 'mic' | 'camera', id = 'default') {
   try {
     stream = await navigator.mediaDevices.getUserMedia(kind === 'mic'
       ? {audio: {...selection, echoCancellation: true, noiseSuppression: true}}
-      : {video: {...selection, width: {ideal: 1280}, height: {ideal: 720}}})
+      : {video: {...selection, ...cameraConstraints(settings)}})
   } catch (error) {
     if (error instanceof DOMException) {
       if (error.name === 'NotAllowedError') {

@@ -3,12 +3,28 @@ export type Source = {id:string; kind:Kind; label:string; pair?:string}
 export type Device = {id:string; label:string}
 export type Screen = Device & {thumbnail:string}
 export type RoomReply = {invite:string;hostKey:string}
-export type JoinReply = {url:string;token:string;identity:string}
+export type JoinReply = {url:string;token:string;identity:string;transport?:'p2p'}
+export type PlaybackResult = 'play' | 'pause' | 'toggle'
+export type PipSnapshot = {
+  name: string
+  frame?: string
+  notice?: number
+}
+export type PipEvent = 'shown' | 'hidden' | 'closed'
+export interface PipBridge {
+  onSnapshot(fn: (snapshot: PipSnapshot) => void): () => void
+  close(): Promise<void>
+}
 export interface Bridge {
+  setFloatingPip(enabled: boolean): Promise<void>
+  updatePip(snapshot: PipSnapshot): Promise<void>
+  onPipEvent(fn: (event: PipEvent) => void): () => void
+  playPause():Promise<PlaybackResult>
+  requestPlaybackAccess():Promise<void>
   request<T>(route:'rooms'|'join'|'rotate'|'end', data:Record<string,string>): Promise<T>
   copyInvite(link:string):Promise<void>
   requestAccess(kind:'camera'|'microphone'):Promise<void>
-  openSettings(kind:'screen'|'camera'|'microphone'|'audio'):Promise<void>
+  openSettings(kind:'screen'|'camera'|'microphone'|'audio'|'accessibility'):Promise<void>
   listApps():Promise<Device[]>
   screens():Promise<Screen[]>
   selectScreen(id:string):Promise<void>
@@ -23,7 +39,7 @@ export interface Bridge {
   testMode:boolean
   inviteOrigin:string
 }
-declare global { interface Window { desktop:Bridge } }
+declare global { interface Window { desktop:Bridge; pip:PipBridge } }
 export function parseInvite(raw:string, origin?:string):string {
   const value = raw.trim()
   const prefix = origin && origin.startsWith('https://') ? origin + '/join#' : ''

@@ -10,6 +10,7 @@ const contents = Object.assign(new EventEmitter(), {
 })
 const app = Object.assign(new EventEmitter(), {
   isPackaged: false, getAppPath: () => '/app', whenReady: async () => {},
+  commandLine: {getSwitchValue: () => '', appendSwitch: vi.fn(), hasSwitch: () => false},
   requestSingleInstanceLock: () => true,
 })
 const win = Object.assign(new EventEmitter(), {
@@ -29,6 +30,7 @@ const permissions = {
 const getSources = vi.fn()
 const writeText = vi.fn()
 const spawn = vi.fn()
+const execFile = vi.fn()
 let bridge: Bridge
 
 beforeAll(async () => {
@@ -36,13 +38,13 @@ beforeAll(async () => {
   vi.stubEnv('ROOMTONE_SERVER', 'https://call.example')
   vi.doMock('electron', () => ({
     app, BrowserWindow: class { constructor() { return win } },
-    clipboard: {writeText}, ipcMain: {handle: handlers.set.bind(handlers)},
+    clipboard: {writeText}, ipcMain: {handle: handlers.set.bind(handlers), on: vi.fn()},
     session: {defaultSession: permissions},
     protocol: {registerSchemesAsPrivileged: vi.fn(), handle: vi.fn()},
     desktopCapturer: {getSources}, systemPreferences: {getMediaAccessStatus: () => 'granted'},
     ipcRenderer: ipc, contextBridge: {exposeInMainWorld: (_: string, api: Bridge) => { bridge = api }},
   }))
-  vi.doMock('node:child_process', () => ({spawn, execFile: vi.fn()}))
+  vi.doMock('node:child_process', () => ({spawn, execFile}))
   await import('./main')
   await import('./preload')
   vi.unstubAllEnvs()
@@ -52,6 +54,7 @@ beforeEach(() => {
   contents.send.mockClear()
   writeText.mockClear()
   spawn.mockReset()
+  execFile.mockReset()
   getSources.mockReset()
 })
 afterEach(() => {
@@ -88,6 +91,35 @@ it('rejects IPC from a subframe, a missing frame or another window before touchi
   expect(writeText).not.toHaveBeenCalled()
 })
 
+it('accepts only a trusted, argument-free Play/Pause request and runs one fixed helper command', async () => {
+  const playPause = handlers.get('play-pause')!
+  expect(await playPause({...sender, senderFrame: null})).toEqual({ok: false, error: 'Invalid sender.'})
+  expect(await playPause(sender, 'Space')).toMatchObject({ok: false})
+  expect(execFile).not.toHaveBeenCalled()
+  execFile.mockImplementation((_file, _args, _options, callback) => callback(null, {stdout: 'toggle\n', stderr: ''}))
+  await expect(bridge.playPause()).resolves.toBe('toggle')
+  expect(execFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/audio-capture(\.exe)?$/), ['play-pause'],
+    expect.objectContaining({timeout: 3000}), expect.any(Function))
+  execFile.mockImplementationOnce((_file, _args, _options, callback) => callback({stderr: 'No active player'}))
+  await expect(bridge.playPause()).rejects.toThrow('Start a video')
+  expect(execFile).toHaveBeenCalledTimes(2)
+})
+
+it('requests playback access separately from the media command and rejects unexpected arguments', async () => {
+  const access = handlers.get('playback-access')!
+  expect(await access(sender, 'play-pause')).toMatchObject({ok: false})
+  expect(await access({...sender, senderFrame: null})).toMatchObject({ok: false})
+  expect(execFile).not.toHaveBeenCalled()
+  execFile.mockImplementationOnce((_file, _args, _options, callback) => callback(null, {stdout: 'ready\n'}))
+  await bridge.requestPlaybackAccess()
+  expect(execFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/audio-capture(\.exe)?$/), ['playback-access'],
+    expect.objectContaining({timeout: 3000}), expect.any(Function))
+  if (process.platform === 'darwin') {
+    execFile.mockImplementationOnce((_file, _args, _options, callback) => callback({stderr: 'Accessibility'}))
+    await expect(bridge.requestPlaybackAccess()).rejects.toThrow(/Electron\.app.*Accessibility/)
+  }
+})
+
 it('only copies canonical invitations and passes an IPC failure back through the preload', async () => {
   const code = 'a'.repeat(32)
   const valid = ['roomtone://join/' + code, 'https://call.example/join#' + code]
@@ -107,6 +139,11 @@ it('blocks unsupported routes and rejects redirects when sending a room request'
   const [url, options] = fetch.mock.calls[0]
   expect(url.href).toBe('https://call.example/join')
   expect(options).toMatchObject({method: 'POST', redirect: 'error', body: '{"name":"Guest"}'})
+})
+
+it('explains an unreachable room service without exposing the underlying network error', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')))
+  await expect(bridge.request('rooms', {transport: 'p2p'})).rejects.toThrow('Check your internet connection')
 })
 
 it('forwards only valid deep links and unsubscribes individual preload listeners', async () => {

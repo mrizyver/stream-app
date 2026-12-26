@@ -1,3 +1,6 @@
 {
-  "roomServer": "https://roomtone-rooms.desktop-call.workers.dev"
+  "roomServer": "https://roomtone-rooms.desktop-call.workers.dev",
+  "liveKitProject": "stream-app",
+  "liveKitProjectId": "p_2mcq1z4fznk",
+  "liveKitUrl": "wss://stream-app-76ots3ze.livekit.cloud"
 }

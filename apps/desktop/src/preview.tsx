@@ -6,17 +6,25 @@ import {defaultDevice, deviceChoices, openDevice, selectedInput} from './devices
 import type {Device} from './contracts'
 import type {Problem} from './errors'
 import type {Preferences} from './preferences'
+import type {VideoSettings} from './quality'
 
 type Preview = 'camera' | 'microphone' | 'speaker'
 type Input = 'mic' | 'camera'
+export type PreviewInputs = Map<Input, {
+  device: Device
+  ready: Promise<void>
+  take: () => MediaStreamTrack | undefined
+}>
 const icons = {
   camera: {off: VideoOff, on: Video},
   microphone: {off: MicOff, on: Mic},
   speaker: {off: VolumeX, on: Volume2},
 }
 
-function PreviewControl({kind, device, choices, choose, onError}: {
+function PreviewControl({kind, device, choices, choose, onError, inputs, busy, videoSettings}: {
   kind: Preview; device: Device; choices?: Device[]; choose?: (id: string) => void
+  videoSettings?: VideoSettings
+  inputs: PreviewInputs; busy: boolean
   onError: (message: unknown, permission?: Problem['permission']) => void
 }) {
   const [active, setActive] = useState(false)
@@ -55,7 +63,7 @@ function PreviewControl({kind, device, choices, choose, onError}: {
         timer = setTimeout(() => setActive(false), 700)
         return
       }
-      track = await openDevice(kind === 'camera' ? 'camera' : 'mic', id)
+      track = await openDevice(kind === 'camera' ? 'camera' : 'mic', id, videoSettings)
       if (disposed) {
         track.stop()
         return
@@ -73,14 +81,29 @@ function PreviewControl({kind, device, choices, choose, onError}: {
         }, 100)
       }
     }
+    const input = kind === 'microphone' ? 'mic' : kind
+    let finish!: () => void
+    const ready = new Promise<void>(resolve => { finish = resolve })
     start().catch(error => {
       if (!disposed) {
+        if (input !== 'speaker') inputs.delete(input)
         onError(error)
         setActive(false)
       }
-    })
+    }).finally(finish)
+    if (input !== 'speaker') {
+      // Transfer ownership before unmount so preview cleanup only detaches its meter and video.
+      inputs.set(input, {device, ready, take: () => {
+        if (track?.readyState !== 'live') return
+        const live = track
+        track = undefined
+        return live
+      }})
+    }
     return () => {
       disposed = true
+      if (input !== 'speaker') inputs.delete(input)
+      finish()
       clearInterval(timer)
       if (preview) preview.srcObject = null
       if (indicator) indicator.value = 0
@@ -94,37 +117,39 @@ function PreviewControl({kind, device, choices, choose, onError}: {
       }
       void context?.close()
     }
-  }, [active, kind, id, onError])
+  }, [active, kind, id, onError, inputs, videoSettings])
 
   const label = active ? 'Stop ' + kind : (kind === 'speaker' ? 'Test ' : 'Preview ') + kind
   return <div className={'preview-control ' + kind}>
     {kind === 'camera' && <div className="preview-frame">
-      {active ? <video className="preview-video" ref={video} muted autoPlay playsInline/> : <span>Camera off</span>}
+      {active && <video className="preview-video" ref={video} muted autoPlay playsInline/>}
     </div>}
     <div className="preview-row">
-      {choices && choose ? <select aria-label={'Preview ' + kind + ' device'} value={id}
+      {choices && choose ? <select aria-label={'Preview ' + kind + ' device'} value={id} disabled={busy}
         onChange={event => choose(event.target.value)}>
         {choices.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select> : <div><strong>Output</strong><small>{device.label}</small></div>}
       <IconButton type="button" icon={active ? icons[kind].on : icons[kind].off}
         label={label} tip={kind === 'microphone' ? (active ? 'Stop mic' : 'Preview mic') : label}
-        aria-pressed={active} onClick={() => setActive(!active)}/>
+        disabled={busy && !active} aria-pressed={active} onClick={() => setActive(!active)}/>
     </div>
     {kind === 'microphone' && active && <meter ref={meter} aria-label="Microphone level" min="0" max="1"/>}
   </div>
 }
 
-export function DevicePreview({devices, output, preferences, choose, onError}: {
+export function DevicePreview({devices, output, preferences, choose, onError, inputs, busy}: {
   devices: MediaDeviceInfo[]; output: string; preferences: Preferences; choose: (kind: Input, id: string) => void
+  inputs: PreviewInputs; busy: boolean
   onError: (message: unknown, permission?: Problem['permission']) => void
 }) {
   const speaker = devices.find(item => item.kind === 'audiooutput' && item.deviceId === output)
   return <div className="preview">
-    <PreviewControl kind="camera" device={selectedInput(devices, 'camera', preferences.history.camera)}
+    <PreviewControl kind="camera" inputs={inputs} busy={busy} device={selectedInput(devices, 'camera', preferences.history.camera)}
+      videoSettings={preferences.videoSettings}
       choices={deviceChoices(devices, 'camera')} choose={id => choose('camera', id)} onError={onError}/>
-    <PreviewControl kind="microphone" device={selectedInput(devices, 'mic', preferences.history.mic)}
+    <PreviewControl kind="microphone" inputs={inputs} busy={busy} device={selectedInput(devices, 'mic', preferences.history.mic)}
       choices={deviceChoices(devices, 'mic')} choose={id => choose('mic', id)} onError={onError}/>
-    <PreviewControl kind="speaker" device={{id: output, label: speaker?.label || defaultDevice(devices, 'audiooutput').label}}
+    <PreviewControl kind="speaker" inputs={inputs} busy={busy} device={{id: output, label: speaker?.label || defaultDevice(devices, 'audiooutput').label}}
       onError={onError}/>
   </div>
 }

@@ -5,11 +5,19 @@ import {join,resolve,sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {parseInvite} from '../src/contracts'
 import {captureError,getScreens,openSettings,requestAccess} from './access'
+import {floatingPip} from './pip'
 
 const testMode=!app.isPackaged && process.env.ROOMTONE_TEST==='1'
+// Keep Roomtone's own audio/video elements out of the system media-key path.
+if(!testMode){
+  const disabled=app.commandLine.getSwitchValue('disable-features')
+  app.commandLine.appendSwitch('disable-features',[disabled,'HardwareMediaKeyHandling'].filter(Boolean).join(','))
+}
 const root=app.getAppPath()
 declare const packagedRoomServer: string
-const base=new URL(process.env.ROOMTONE_SERVER || (app.isPackaged && packagedRoomServer) || 'http://127.0.0.1:8787')
+// Both source and packaged launches use the configured coordinator. The
+// local development launcher explicitly supplies its own loopback address.
+const base=new URL(process.env.ROOMTONE_SERVER || packagedRoomServer || 'http://127.0.0.1:8787')
 const inviteOrigin=base.protocol==='https:' ? base.origin : ''
 const origin='roomtone-app://call'
 const page=origin+'/index.html'
@@ -20,6 +28,7 @@ const platform={darwin:'macos',win32:'windows',linux:'linux'}[process.platform a
 const helper=join(app.isPackaged?process.resourcesPath:root,'native',platform,'audio-capture'+(process.platform==='win32'?'.exe':''))
 const active=new Map<string,ChildProcess>()
 let win:BrowserWindow
+let pip:ReturnType<typeof floatingPip> | undefined
 let invite=''
 let source:Electron.DesktopCapturerSource|undefined
 let choices:Electron.DesktopCapturerSource[]=[]
@@ -53,6 +62,7 @@ function cancelScreen(){
   source=undefined
 }
 function release(){
+  pip?.setEnabled(false)
   for(const id of active.keys()) stop(id)
   cancelScreen()
 }
@@ -95,6 +105,34 @@ async function startCapture(id:string,target:string){
     if(!win.isDestroyed())win.webContents.send('failure',id,captureError(detail.trim()))
   })
 }
+async function playbackCommand(command:'playback-access'|'play-pause', args:unknown[]){
+  if(args.length)throw Error('Playback commands take no arguments.')
+  const expected=command==='playback-access'?'ready':'toggle'
+  if(testMode)return expected
+  const log=(status:string)=>console.info('[roomtone:playback]',process.platform,command,status)
+  log('started')
+  const result=await promisify(execFile)(helper,[command],{timeout:3000,windowsHide:true})
+    .catch(error=>{
+      const detail=String(error.stderr)
+      if(process.platform==='darwin' && detail.includes('Accessibility')){
+        log('accessibility-required')
+        const name=app.isPackaged?app.name:'Electron.app'
+        throw Error('Allow '+name+' in System Settings → Privacy & Security → Accessibility, then retry from the playback shield.')
+      }
+      if(detail.includes('No active player')){
+        log('no-active-player')
+        throw Error('Start a video in a supported player, then retry from the playback shield.')
+      }
+      log(error.killed?'timeout':error.code==='ENOENT'?'missing-helper':'failed')
+      throw Error('Unable to use playback control. Check the Roomtone helper and try again.')
+    })
+  if(result.stdout.trim()!==expected){
+    log('unexpected-response')
+    throw Error('Playback control was not confirmed.')
+  }
+  log(expected)
+  return expected
+}
 app.whenReady().then(async()=>{
   if(app.isPackaged) app.setAsDefaultProtocolClient('roomtone')
   const dist=join(root,'dist')
@@ -125,11 +163,24 @@ app.whenReady().then(async()=>{
   handle('request-access',kind=>requestAccess(kind,testMode))
   handle('open-settings',kind=>openSettings(kind,testMode))
   handle('initial-invite',()=>invite)
+  handle('playback-access',(...args:unknown[])=>playbackCommand('playback-access',args))
+  handle('play-pause',(...args:unknown[])=>playbackCommand('play-pause',args))
   handle('rooms',async(route:string,data:Record<string,string>)=>{
     if(!['rooms','join','end','rotate'].includes(route))throw Error('Invalid request')
     const response=await fetch(new URL('/'+route,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(12000)})
+      .catch(()=>{
+        throw Error(inviteOrigin
+          ? 'Room service network error. Check your internet connection and try again.'
+          : 'Local room service network error. Start the coordinator or use the hosted room service.')
+      })
     const body=await response.json()
     if(!response.ok)throw Error(body.error||'Room service unavailable')
+    if(route==='join' && data.transport==='p2p'){
+      if(body.transport!=='p2p')throw Error('This room service needs an update for direct calls.')
+      const signal=new URL('/signal',base)
+      signal.protocol=base.protocol==='https:'?'wss:':'ws:'
+      return {...body,url:signal.href}
+    }
     return body
   })
   handle('screens',async()=>{
@@ -163,6 +214,9 @@ app.whenReady().then(async()=>{
     disableHtmlFullscreenWindowResize:process.platform==='darwin',
     additionalArguments:['--invite-origin='+inviteOrigin,...(testMode?['--roomtone-test']:[])]}})
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+  pip=floatingPip(win,dist,page)
+  handle('pip-enable',(enabled:boolean)=>pip!.setEnabled(enabled))
+  handle('pip-update',snapshot=>pip!.update(snapshot))
   if(process.platform==='darwin'){
     // Keep the native Space transition independent of Chromium's fullscreen lifecycle.
     let restoreWindow=false
@@ -175,7 +229,7 @@ app.whenReady().then(async()=>{
       restoreWindow=false
     })
   }
-  if(testMode) win.webContents.setAudioMuted(true)
+  if(testMode || app.commandLine.hasSwitch('mute-audio')) win.webContents.setAudioMuted(true)
   win.webContents.on('will-navigate',event=>event.preventDefault())
   win.webContents.on('render-process-gone',release)
   win.webContents.on('did-start-navigation',release)

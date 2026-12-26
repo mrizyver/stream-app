@@ -6,7 +6,7 @@ if (server && (!server.startsWith('https://') || new URL(server).origin !== serv
 }
 await build({
   define: {packagedRoomServer: JSON.stringify(server ?? '')},
-  entryPoints: ['apps/desktop/main/main.ts','apps/desktop/main/preload.ts'],
+  entryPoints: ['apps/desktop/main/main.ts','apps/desktop/main/preload.ts','apps/desktop/main/pip-preload.ts'],
   outdir:'dist', outExtension:{'.js':'.cjs'}, bundle:true, platform:'node',
   external:['electron'], format:'cjs', target:'node22',
 })

@@ -1,0 +1,85 @@
+import {useEffect, useState} from 'react'
+import {PictureInPicture2, X} from 'lucide-react'
+import {PlaybackPulse} from './share-controls'
+import {IconButton} from './controls'
+import type {PipSnapshot} from './contracts'
+import type {Call} from './session'
+import './floating-pip.css'
+
+// Only the selected remote camera crosses the window boundary. Keep audio
+// and the shared screen in the call window and stop sampling on hide.
+function sendFrames(track: MediaStreamTrack, snapshot: PipSnapshot, report: (error: unknown) => void) {
+  const video = document.createElement('video')
+  video.muted = true
+  video.srcObject = new MediaStream([track])
+  const canvas = document.createElement('canvas')
+  canvas.width = 320
+  canvas.height = 180
+  const context = canvas.getContext('2d')!
+  let closed = false
+  let sending = false
+  void video.play().catch(error => { if (!closed) report(error) })
+  const timer = setInterval(() => {
+    if (sending || !video.videoWidth || !video.videoHeight || track.readyState !== 'live') return
+    const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight)
+    const width = video.videoWidth * scale
+    const height = video.videoHeight * scale
+    context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height)
+    sending = true
+    void window.desktop.updatePip({...snapshot, frame: canvas.toDataURL('image/jpeg', 0.75)})
+      .catch(error => { if (!closed) report(error) })
+      .finally(() => { sending = false })
+  }, 100)
+  return () => {
+    closed = true
+    clearInterval(timer)
+    video.pause()
+    video.srcObject = null
+  }
+}
+
+export function PipControl({call, lastSpeaker}: {call: Call; lastSpeaker: string}) {
+  const [enabled, setEnabled] = useState(true)
+  const [visible, setVisible] = useState(false)
+  const notice = call.playbackNotice
+  const speaker = call.participants.get(notice?.peer ?? lastSpeaker) ?? call.participants.values().next().value
+  const camera = speaker && [...call.incoming.values()].find(item =>
+    item.key.startsWith(speaker.identity + '/') && item.source.kind === 'camera' && !item.muted)?.track
+  const name = speaker?.name || (speaker ? 'Guest' : 'Waiting for others')
+
+  useEffect(() => window.desktop.onPipEvent(event => {
+    if (event === 'closed') setEnabled(false)
+    setVisible(event === 'shown')
+  }), [call])
+
+  useEffect(() => {
+    void window.desktop.setFloatingPip(enabled).catch(error => call.fail(error))
+    return () => { void window.desktop.setFloatingPip(false).catch(() => {}) }
+  }, [call, enabled])
+
+  useEffect(() => {
+    if (!enabled || !visible) return
+    const snapshot: PipSnapshot = {name, notice: notice?.id}
+    const report = (error: unknown) => { setEnabled(false); call.fail(error) }
+    void window.desktop.updatePip(snapshot).catch(report)
+    if (camera) return sendFrames(camera, snapshot, report)
+  }, [call, enabled, visible, name, notice, camera])
+
+  return <IconButton icon={PictureInPicture2} aria-pressed={enabled}
+    label={enabled ? 'Disable picture-in-picture' : 'Enable picture-in-picture'}
+    tip={enabled ? 'PiP off' : 'PiP on'} onClick={() => setEnabled(!enabled)}/>
+}
+
+export function FloatingPip() {
+  const [snapshot, setSnapshot] = useState<PipSnapshot>()
+  useEffect(() => window.pip.onSnapshot(setSnapshot), [])
+  return <div className="floating-pip">
+    {snapshot?.frame ? <img src={snapshot.frame} alt=""/> :
+      <b aria-hidden="true">{Array.from(snapshot?.name || '')[0]?.toUpperCase()}</b>}
+    <span data-pip-speaker>{snapshot?.name}</span>
+    {snapshot?.notice && <PlaybackPulse key={snapshot.notice}/>}
+    <div className="pip-actions">
+      <IconButton icon={X} label="Close picture-in-picture" tip="Close" onClick={() => void window.pip.close()}/>
+    </div>
+  </div>
+}

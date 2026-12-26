@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { isIP } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
+import { WebSocketServer } from 'ws'
 import { createRooms, inviteLifetime, type Credentials } from './service.js'
 
 interface RoomServiceOptions extends Credentials {
@@ -63,10 +64,28 @@ export function createRoomService(options: RoomServiceOptions): Server {
     response.writeHead(reply.status, Object.fromEntries(reply.headers))
     response.end(await reply.text())
   })
+  const sockets = new WebSocketServer({noServer: true, maxPayload: 128 * 1024, perMessageDeflate: false})
+  server.on('upgrade', (request, socket, head) => {
+    if (request.url !== '/signal') return socket.destroy()
+    try { rooms.limit(clientAddress(request, options.trustLoopbackProxy === true)) }
+    catch { return socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n') }
+    sockets.handleUpgrade(request, socket, head, ws => {
+      const peer = {
+        send: (data: string) => ws.send(data),
+        close: (code: number, reason: string) => ws.close(code, reason),
+        attach: () => {},
+      }
+      rooms.signals.connect(peer)
+      ws.on('message', (message, binary) => rooms.signals.receive(peer, binary ? new ArrayBuffer(0) : message.toString()))
+      ws.on('close', () => rooms.signals.disconnect(peer))
+      ws.on('error', () => rooms.signals.disconnect(peer))
+    })
+  })
   const timer = setInterval(rooms.cleanup, 60_000)
   timer.unref()
   server.once('close', () => {
     rooms.close()
+    sockets.close()
     clearInterval(timer)
     db.close()
   })

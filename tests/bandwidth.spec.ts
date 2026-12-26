@@ -1,0 +1,398 @@
+import {test, expect, _electron as electron, type ElectronApplication, type Page} from '@playwright/test'
+import {mkdtemp, rm} from 'node:fs/promises'
+import {networkInterfaces, tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {createSocket} from 'node:dgram'
+import {once} from 'node:events'
+import type {VideoPlan} from '../apps/desktop/src/quality'
+
+type TestWindow = Window & {
+  fullResolutionMovie: boolean
+  movieMotion: boolean
+  testInvite: string
+  testBandwidth: (name: string, bitsPerSecond: number | null) => Promise<void>
+  testBandwidthState: (name: string) => VideoPlan
+  probe: () => {label: string; playing: boolean; tones: number[]; rms: number}[]
+  measureMovie: () => {flashes: number[]; pulses: number[]; stop: () => void}
+  peers: RTCPeerConnection[]
+  receivers: Record<string, RTCRtpReceiver>
+  relayCandidate?: (candidate: string) => Promise<string | null>
+}
+
+const full: VideoPlan = {camera: 720, share: 1080, fps: 30}
+const camera = 'figure[data-kind=person][aria-label=Alex] video'
+const share = 'figure[data-kind=share] video'
+
+async function withClients(run: (launch: (name: string, invite?: string) => Promise<Page>) => Promise<void>,
+                           relay?: UdpRelay) {
+  const clients: ElectronApplication[] = []
+  const profiles: string[] = []
+  async function launch(name: string, invite?: string) {
+    const profile = await mkdtemp(join(tmpdir(), 'roomtone-bandwidth-'))
+    profiles.push(profile)
+    const env: Record<string, string> = {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'}
+    if ('NO_COLOR' in env) delete env.FORCE_COLOR
+    const client = await electron.launch({
+      args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
+        ...(relay ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
+        ...(invite ? [invite] : [])],
+      env,
+    })
+    clients.push(client)
+    const page = await client.firstWindow({timeout: 10000})
+    expect(await client.evaluate(({BrowserWindow}) =>
+      BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
+    if (relay) await page.exposeFunction('relayCandidate', (candidate: string) =>
+      relay.candidate(name === 'Alex' ? 1 : 0, candidate))
+    await page.evaluate(() => {
+      const state = window as unknown as TestWindow
+      state.fullResolutionMovie = true
+      state.movieMotion = !!state.relayCandidate
+      state.peers = []
+      state.receivers = {}
+      const Original = window.RTCPeerConnection
+      window.RTCPeerConnection = class extends Original {
+        constructor(config?: RTCConfiguration) {
+          super(config)
+          state.peers.push(this)
+        }
+        async addIceCandidate(candidate?: RTCIceCandidateInit | null) {
+          if (!state.relayCandidate || !candidate?.candidate) return super.addIceCandidate(candidate)
+          const address = await state.relayCandidate(candidate.candidate)
+          if (address) await super.addIceCandidate({...candidate, candidate: address})
+        }
+      }
+    })
+    await page.getByLabel('Your name').fill(name)
+    await page.getByRole('button', {name: invite ? 'Join room' : 'Create a room', exact: true}).click()
+    await page.waitForFunction(() => typeof (window as unknown as TestWindow).testBandwidth === 'function')
+    return page
+  }
+  try {
+    await run(launch)
+  } finally {
+    await Promise.allSettled(clients.map(client => client.close()))
+    await Promise.all(profiles.map(profile => rm(profile, {recursive: true, force: true})))
+  }
+}
+
+async function publish(sender: Page) {
+  await sender.getByRole('button', {name: 'Turn camera on', exact: true}).click()
+  await sender.getByRole('button', {name: 'Test movie', exact: true}).click()
+}
+
+async function received(page: Page, selector: string) {
+  return page.evaluate(async selector => {
+    const state = window as unknown as TestWindow
+    const video = document.querySelector<HTMLVideoElement>(selector)
+    const track = (video?.srcObject as MediaStream | null)?.getVideoTracks()[0]
+    // Keep the receiver when a paused camera disappears from the stage.
+    const receiver = track ? state.peers.flatMap(peer => peer.getReceivers()).find(item => item.track === track)
+      : state.receivers[selector]
+    if (!receiver) return {height: 0, frames: 0}
+    state.receivers[selector] = receiver
+    const report = await receiver.getStats()
+    const stream: RTCInboundRtpStreamStats | undefined = [...report.values()].find(item => item.type === 'inbound-rtp')
+    return {height: stream?.frameHeight ?? 0, frames: stream?.framesDecoded ?? 0}
+  }, selector)
+}
+
+async function checkAudio(page: Page) {
+  await expect.poll(() => page.evaluate(() => {
+    const readings = (window as unknown as TestWindow).probe()
+    return ['Mic A', 'Mic B', 'Movie audio'].every((label, index) => {
+      const row = readings.find(item => item.label === label)
+      return row?.playing && row.tones[index] > 0.06
+    })
+  }), {timeout: 12000}).toBe(true)
+}
+
+async function checkMedia(page: Page, plan: VideoPlan) {
+  await checkAudio(page)
+  const videos = [[camera, plan.camera], [share, plan.share]] as const
+  for (const [selector, height] of videos) {
+    if (height) {
+      await expect.poll(async () => Math.abs((await received(page, selector)).height - height),
+        {timeout: 15000, message: selector + ' decoded height'}).toBeLessThanOrEqual(8)
+    }
+  }
+  if (!plan.camera) await expect(page.locator(camera)).toHaveCount(0)
+  // Wait for buffered frames sent before the pause to finish decoding.
+  for (const [selector, height] of videos) {
+    if (!height) {
+      await expect(page.locator(selector)).toHaveCount(0)
+      await expect.poll(async () => {
+        const start = await received(page, selector)
+        await new Promise(resolve => setTimeout(resolve, 350))
+        return (await received(page, selector)).frames - start.frames
+      }).toBe(0)
+    }
+  }
+  // Measure steady-state timing after the decoder has received a keyframe.
+  if (plan.share) await expect.poll(async () => (await received(page, share)).frames,
+    {timeout: 20000}).toBeGreaterThan(60)
+  const start = await Promise.all(videos.map(([selector]) => received(page, selector)))
+  const timing = await page.evaluate(async active => {
+    const sample = active ? (window as unknown as TestWindow).measureMovie() : undefined
+    await new Promise(resolve => setTimeout(resolve, active ? 5200 : 1500))
+    sample?.stop()
+    return sample && {pulses: sample.pulses, flashes: sample.flashes}
+  }, !!plan.share)
+  const end = await Promise.all(videos.map(([selector]) => received(page, selector)))
+  for (const [index, [selector, height]] of videos.entries()) {
+    const decoded = end[index].frames - start[index].frames
+    if (height) {
+      expect(Math.abs(end[index].height - height), selector).toBeLessThanOrEqual(8)
+      expect(decoded, selector).toBeGreaterThan(10)
+    } else {
+      expect(decoded, selector + ' paused').toBe(0)
+    }
+  }
+  await checkAudio(page)
+  if (!timing) return
+  const signed = timing.pulses.map(pulse => timing.flashes.map(flash => flash - pulse)
+    .sort((a, b) => Math.abs(a) - Math.abs(b))[0]).filter(offset => Math.abs(offset) < 500)
+  console.log('Video minus audio (ms)', signed.map(Math.round))
+  const offsets = signed.map(Math.abs)
+  expect(offsets.length).toBeGreaterThanOrEqual(2)
+  return offsets
+}
+
+test('silent P2P adapts each viewer independently, preserves movie audio and recovers video', async () => {
+  await withClients(async launch => {
+    const sender = await launch('Alex')
+    const invite = await sender.evaluate(() => (window as unknown as TestWindow).testInvite)
+    const limited = await launch('Bea', invite)
+    const healthy = await launch('Chris', invite)
+    await expect(sender.getByText('connected · 3 people')).toBeVisible()
+    await publish(sender)
+    const offsets: number[] = []
+    const steps: [number | null, VideoPlan][] = [
+      [12_000_000, full],
+      [6_000_000, {camera: 480, share: 1080, fps: 30}],
+      [3_000_000, {camera: 0, share: 720, fps: 24}],
+      [200_000, {camera: 0, share: 0, fps: 0}],
+      [12_000_000, full],
+      [null, full],
+    ]
+    for (const [bitsPerSecond, plan] of steps) {
+      await test.step('Bea: ' + (bitsPerSecond ?? 'automatic') + ' bps', async () => {
+        await sender.evaluate(async rate => {
+          const state = window as unknown as TestWindow
+          await state.testBandwidth('Chris', 12_000_000)
+          await state.testBandwidth('Bea', rate)
+        }, bitsPerSecond)
+        const current = (name: string) => sender.evaluate(name => (window as unknown as TestWindow).testBandwidthState(name), name)
+        await expect.poll(() => current('Bea')).toEqual(plan)
+        await expect.poll(() => current('Chris')).toEqual(full)
+        const results = await Promise.all([checkMedia(limited, plan), checkMedia(healthy, full)])
+        offsets.push(...results.flatMap(values => values ?? []))
+      })
+    }
+    offsets.sort((a, b) => a - b)
+    const p95 = offsets[Math.ceil(offsets.length * 0.95) - 1]
+    console.log('Absolute P2P movie offset p95 (ms)', p95, 'samples', offsets.length)
+    expect.soft(p95).toBeLessThanOrEqual(100)
+    await sender.getByRole('button', {name: 'Call settings', exact: true}).click()
+    await sender.getByLabel('Camera resolution').selectOption('480')
+    await sender.getByLabel('Screen share resolution').selectOption('720')
+    await sender.getByLabel('Frame rate').selectOption('15')
+    await sender.getByLabel('Adjust quality to connection').uncheck()
+    await expect.poll(() => sender.evaluate(() => (window as unknown as TestWindow).testBandwidthState('Chris')))
+      .toEqual({camera: 480, share: 720, fps: 15})
+    await expect.poll(() => sender.evaluate(() => {
+      const pc = (window as unknown as TestWindow).peers[0]
+      return pc.getSenders().filter(item => item.track?.kind === 'video')
+        .map(item => item.getParameters().encodings[0].maxFramerate)
+    })).toEqual([15, 15])
+  })
+})
+
+// Each browser sees the other endpoint's relay socket as its remote ICE candidate.
+// Send from the opposite socket so the packet source matches the advertised candidate.
+class UdpRelay {
+  private readonly sockets = [createSocket('udp4'), createSocket('udp4')]
+  private readonly endpoints: number[] = []
+  private readonly local = Object.values(networkInterfaces()).flatMap(entries => entries ?? [])
+    .filter(entry => entry.family === 'IPv4' && !entry.internal).map(entry => entry.address)
+  private address?: string
+  private nextPacket = 0
+  private readonly timers = new Set<NodeJS.Timeout>()
+  rate = Infinity
+  forwarded = 0
+  dropped = 0
+  interrupted = false
+  readonly blocked = [0, 0]
+
+  constructor() {
+    this.sockets.forEach((socket, index) => {
+      socket.on('message', (packet, sender) => {
+        const other = 1 - index
+        if (sender.address !== this.address || sender.port !== this.endpoints[other]) return
+        if (this.interrupted) {
+          this.blocked[index]++
+          return
+        }
+        const transmit = () => {
+          this.sockets[other].send(packet, this.endpoints[index], this.address)
+          if (index === 1) this.forwarded += packet.length
+        }
+        if (index === 0 || !Number.isFinite(this.rate)) return transmit()
+        const now = performance.now()
+        const due = Math.max(now, this.nextPacket) + packet.length * 8000 / this.rate
+        if (due - now > 150) {
+          this.dropped++
+          return
+        }
+        this.nextPacket = due
+        const timer = setTimeout(() => {
+          this.timers.delete(timer)
+          transmit()
+        }, due - now)
+        this.timers.add(timer)
+      })
+    })
+  }
+
+  async candidate(index: number, candidate: string) {
+    const fields = candidate.split(' ')
+    const address = fields[4]
+    if (fields[2]?.toLowerCase() !== 'udp' || fields[7] !== 'host' || !this.local.includes(address)) return null
+    if (this.address && address !== this.address) return null
+    this.address = address
+    if (this.endpoints[index]) return null
+    this.endpoints[index] = Number(fields[5])
+    const socket = this.sockets[index]
+    socket.bind(0, address)
+    await once(socket, 'listening')
+    fields[5] = String(socket.address().port)
+    return fields.join(' ')
+  }
+
+  port(index: number) {
+    return this.sockets[index].address().port
+  }
+
+  close() {
+    for (const timer of this.timers) clearTimeout(timer)
+    for (const socket of this.sockets) socket.close()
+  }
+}
+
+async function checkRelayPath(relay: UdpRelay, pages: Page[]) {
+  for (const [index, page] of pages.entries()) {
+    await expect.poll(async () => page.evaluate(async () => {
+      const peer = (window as unknown as TestWindow).peers.find(item => item.connectionState === 'connected')
+      if (!peer) return
+      const stats = await peer.getStats()
+      const transport = [...stats.values()].find(item => item.type === 'transport' && item.selectedCandidatePairId)
+      const pair = stats.get(transport.selectedCandidatePairId)
+      return stats.get(pair.remoteCandidateId).port
+    })).toBe(relay.port(1 - index))
+  }
+  expect(relay.forwarded).toBeGreaterThan(0)
+}
+
+test('silent P2P reacts to a real UDP bottleneck and recovers', async () => {
+  test.skip(process.env.ROOMTONE_TEST_UDP !== '1', 'Requires local IPv4 host candidates')
+  const relay = new UdpRelay()
+  try {
+    await withClients(async launch => {
+      const sender = await launch('Alex')
+      const invite = await sender.evaluate(() => (window as unknown as TestWindow).testInvite)
+      const viewer = await launch('Bea', invite)
+      await expect(sender.getByText('connected · 2 people')).toBeVisible()
+      await publish(sender)
+      const state = () => sender.evaluate(() => (window as unknown as TestWindow).testBandwidthState('Bea'))
+      await expect.poll(state, {timeout: 20000}).toEqual(full)
+      await checkRelayPath(relay, [sender, viewer])
+      await checkMedia(viewer, full)
+      relay.rate = 1_500_000
+      const before = relay.forwarded
+      await expect.poll(async () => {
+        const plan = await state()
+        const stats = await sender.evaluate(async () => {
+          const pc = (window as unknown as TestWindow).peers[0]
+          const reports = [...(await pc.getStats()).values()]
+          const pair = reports.find(item => item.type === 'candidate-pair' && item.nominated)
+          return {available: pair?.availableOutgoingBitrate, reason: reports.filter(item =>
+            item.type === 'outbound-rtp' && item.kind === 'video').map(item => item.qualityLimitationReason)}
+        })
+        console.log('UDP outgoing', plan, stats, relay.forwarded - before, relay.dropped)
+        return plan.camera < full.camera && plan.share > 0 && plan.share < full.share
+      }, {timeout: 35000, intervals: [2000]}).toBe(true)
+      const reduced = await state()
+      expect(reduced.share).toBeGreaterThan(0)
+      expect(reduced.share).toBeLessThan(full.share)
+      await checkMedia(viewer, reduced)
+      console.log('UDP bottleneck', {reduced, dropped: relay.dropped})
+      relay.rate = Infinity
+      await expect.poll(state, {timeout: 35000}).toEqual(full)
+      await checkMedia(viewer, full)
+    }, relay)
+  } finally {
+    relay.close()
+  }
+})
+
+test('silent P2P restores media and local mix after a 10-second UDP outage', async () => {
+  test.skip(process.env.ROOMTONE_TEST_UDP !== '1', 'Requires local IPv4 host candidates')
+  const relay = new UdpRelay()
+  try {
+    await withClients(async launch => {
+      const sender = await launch('Alex')
+      const invite = await sender.evaluate(() => (window as unknown as TestWindow).testInvite)
+      const viewer = await launch('Bea', invite)
+      await expect(sender.getByText('connected · 2 people')).toBeVisible()
+      // Isolate transport recovery from the separate adaptive quality test.
+      await sender.getByRole('button', {name: 'Call settings'}).click()
+      await sender.getByLabel('Adjust quality to connection').uncheck()
+      await sender.getByRole('button', {name: 'Call settings'}).click()
+      await publish(sender)
+      await viewer.getByRole('button', {name: 'Test return'}).click()
+      await checkRelayPath(relay, [sender, viewer])
+      await checkAudio(viewer)
+      await viewer.getByRole('button', {name: 'Audio', exact: true}).click()
+      const mic = viewer.locator('[data-source="Mic B"]')
+      const volume = viewer.getByLabel('Movie audio volume')
+      await mic.getByRole('button', {name: 'Mute', exact: true}).click()
+      await volume.fill('30')
+
+      const audioIsLive = async () => {
+        const [incoming, returned] = await Promise.all([viewer, sender].map(page =>
+          page.evaluate(() => (window as unknown as TestWindow).probe())))
+        const micA = incoming.find(row => row.label === 'Mic A')
+        const micB = incoming.find(row => row.label === 'Mic B')
+        const movie = incoming.find(row => row.label === 'Movie audio')
+        return incoming.length === 3 && returned.length === 1 && returned[0].label === 'Call return' &&
+          returned[0].tones[3] > 0.06 && !!micA && micA.tones[0] > 0.06 &&
+          !!micB && micB.rms < 0.0001 && !!movie && movie.tones[2] > 0.01
+      }
+      await expect.poll(audioIsLive, {timeout: 12000}).toBe(true)
+      const videoFrames = async () => Promise.all([camera, share].map(async selector =>
+        (await received(viewer, selector)).frames))
+      await expect.poll(async () => Math.min(...await videoFrames()), {timeout: 15000}).toBeGreaterThan(10)
+      const forwarded = relay.forwarded
+      relay.interrupted = true
+      await new Promise(resolve => setTimeout(resolve, 10000))
+      const before = await videoFrames()
+      expect(relay.blocked.every(count => count > 0)).toBe(true)
+      expect(relay.forwarded).toBe(forwarded)
+      const restored = performance.now()
+      relay.interrupted = false
+      await expect.poll(async () => {
+        const video = await videoFrames()
+        return video.every((frames, index) => frames > before[index] + 2) && await audioIsLive()
+      }, {timeout: 15000, message: 'Both video feeds and both audio directions must recover'}).toBe(true)
+      const elapsed = performance.now() - restored
+      console.log('Media recovery after UDP interruption (ms)', Math.round(elapsed))
+      expect(elapsed).toBeLessThanOrEqual(15000)
+      await expect(viewer.locator('video')).toHaveCount(2)
+      await expect(viewer.locator('[data-source]')).toHaveCount(3)
+      await expect(mic.getByRole('button', {name: 'Unmute', exact: true})).toBeVisible()
+      await expect(volume).toHaveValue('30')
+    }, relay)
+  } finally {
+    relay.close()
+  }
+})

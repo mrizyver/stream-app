@@ -297,10 +297,14 @@ static void mix(void *data, uint64_t expirations) {
         fail("Audio output disconnected or blocked");
 }
 
+int playback(bool toggle);
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "playback-access")) return playback(false);
+    if (argc == 2 && !strcmp(argv[1], "play-pause")) return playback(true);
     listing = argc == 2 && !strcmp(argv[1], "list");
     if (!listing && (argc != 4 || strcmp(argv[1], "capture") || (root_pid = atoi(argv[3])) < 2)) {
-        fprintf(stderr, "Usage: audio-capture list | capture <id|system> <callRootPid>\n");
+        fprintf(stderr, "Usage: audio-capture list | playback-access | play-pause | capture <id|system> <callRootPid>\n");
         return 2;
     }
     if (!listing) {

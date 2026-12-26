@@ -1,0 +1,479 @@
+import {test as base, expect, _electron as electron, type ElectronApplication, type Locator, type Page} from '@playwright/test'
+import {mkdtemp, rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+
+type Result = 'pause' | 'play' | 'toggle' | 'error'
+type Mock = {requests: number; result: Result}
+type Client = {client: ElectronApplication; page: Page; requests: () => Promise<number>; respond: (result: Result) => Promise<void>}
+type OpenClient = (name: string, invite?: string) => Promise<Client>
+
+const button = (page: Page | Locator, name: string) => page.getByRole('button', {name, exact: true})
+const share = (page: Page, owner: string) => page.locator('figure[data-kind=share][aria-label^="' + owner + ' · "]')
+const control = (tile: Locator) => tile.locator('[data-playback-control]')
+const inviteLink = (page: Page) => page.evaluate(() => (window as Window & {testInvite?: string}).testInvite!)
+
+const test = base.extend<{openClient: OpenClient}>({
+  openClient: async ({}, use) => {
+    const root = await mkdtemp(join(tmpdir(), 'roomtone-playback-'))
+    const clients: ElectronApplication[] = []
+    try {
+      await use(async (name, invite) => {
+        const client = await electron.launch({
+          args: ['.', '--user-data-dir=' + join(root, name), '--mute-audio', '--use-fake-device-for-media-stream',
+            ...(invite ? [invite] : [])],
+          env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
+        })
+        clients.push(client)
+        const page = await client.firstWindow({timeout: 10000})
+        page.setDefaultTimeout(10000)
+        await page.emulateMedia({reducedMotion: 'no-preference'})
+        expect(await client.evaluate(({BrowserWindow}) =>
+          BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
+        await client.evaluate(({ipcMain}) => {
+          const mock: Mock = {requests: 0, result: 'toggle'}
+          Object.assign(globalThis, {mock})
+          ipcMain.removeHandler('play-pause')
+          ipcMain.handle('play-pause', () => {
+            mock.requests++
+            return mock.result === 'error' ? {ok: false, error: 'Test playback failure'} : {ok: true, value: mock.result}
+          })
+          ipcMain.removeHandler('screens')
+          ipcMain.removeHandler('select-screen')
+          ipcMain.handle('screens', () => ({ok: true, value: [
+            {id: 'window:1:0', label: 'Presentation', thumbnail: ''},
+            {id: 'screen:0:0', label: 'Entire display', thumbnail: ''},
+          ]}))
+          ipcMain.handle('select-screen', () => ({ok: true}))
+        })
+        await page.evaluate(() => {
+          Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+            value: () => navigator.mediaDevices.getUserMedia({video: true}),
+          })
+        })
+        const field = page.getByLabel('Your name')
+        // Set the fixture name without taking keyboard focus from a concurrent desktop session.
+        await field.evaluate((input: HTMLInputElement, value) => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+          input.dispatchEvent(new Event('input', {bubbles: true}))
+        }, name)
+        await expect(field).toHaveValue(name)
+        await button(page, invite ? 'Join room' : 'Create a room').click()
+        await page.waitForFunction(() => (window as Window & {testInvite?: string}).testInvite)
+        return {
+          client, page,
+          requests: () => client.evaluate(() => (globalThis as unknown as {mock: Mock}).mock.requests),
+          respond: result => client.evaluate((_, value) => {
+            (globalThis as unknown as {mock: Mock}).mock.result = value
+          }, result),
+        }
+      })
+    } finally {
+      await Promise.allSettled(clients.map(client => client.close()))
+      await rm(root, {recursive: true, force: true, maxRetries: 3})
+    }
+  },
+})
+
+async function setGrant(page: Page, name: string, allow: boolean) {
+  const tile = share(page, 'You')
+  await tile.hover()
+  await button(tile, 'Playback access').click()
+  const popover = page.locator(':popover-open')
+  await expect(popover).toBeVisible()
+  await expect(popover).toContainText('macOS may control another active player.')
+  const grant = button(popover, 'Allow playback control for ' + name)
+  const revoke = button(popover, 'Revoke playback control for ' + name)
+  await (allow ? grant : revoke).click()
+  await expect(allow ? revoke : grant).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(popover).toHaveCount(0)
+}
+
+async function focusShare(tile: Locator) {
+  await tile.locator('video').click()
+  await expect(tile).toBeFocused()
+}
+
+async function pressSpace(page: Page, tile: Locator, result: Result, reduced = false) {
+  const feedback = tile.locator('[data-playback-feedback]')
+  await Promise.all([
+    expect(feedback).toHaveAttribute('data-playback-feedback', result, {timeout: 5000}),
+    expect(feedback).toHaveCSS('animation-name', reduced || result === 'error' ? 'none' : 'playback-feedback'),
+    ...(result === 'toggle' ? [expect(feedback.locator('svg')).toHaveCount(2)] : []),
+    page.keyboard.press('Space'),
+  ])
+  await expect(feedback).toHaveCount(0)
+}
+
+async function clearFocus(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+  await expect(page.locator('body')).toBeFocused()
+}
+
+test('playback control starts enabled and follows the selected share from anywhere in the call', async ({openClient}) => {
+  const host = await openClient('Alex')
+  const invite = await inviteLink(host.page)
+  const guest = await openClient('Bea', invite)
+  const other = await openClient('Chris', invite)
+  const alex = share(guest.page, 'Alex')
+  const chris = share(guest.page, 'Chris')
+  const alexForChris = share(other.page, 'Alex')
+  await expect(host.page.getByText('connected · 3 people')).toBeVisible()
+  await button(host.page, 'Test movie').click()
+  await expect(alex.locator('video')).toBeVisible({timeout: 15000})
+  await expect(alexForChris.locator('video')).toBeVisible({timeout: 15000})
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  await expect(button(alex, 'Play or pause')).toBeVisible()
+  await expect(button(alexForChris, 'Play or pause')).toBeVisible()
+  await setGrant(host.page, 'Bea', false)
+  await expect(control(alex)).toHaveCount(0)
+  await expect(control(alexForChris)).toBeVisible()
+  await expect(button(alex, 'Play or pause')).toHaveCount(0)
+  const locked = button(alex, 'Playback access required')
+  const guidance = alex.getByText('Ask Alex to allow playback control.', {exact: true})
+  await alex.hover()
+  await expect(locked).toBeVisible()
+  await expect(locked).toHaveCSS('opacity', '1')
+  await expect(locked).toHaveAttribute('data-playback-button', 'true')
+  await Promise.all([expect(guidance).toBeVisible(), locked.click()])
+  await expect(guidance).toHaveCount(0)
+  await clearFocus(guest.page)
+  await Promise.all([expect(guidance).toBeVisible(), pressSpace(guest.page, alex, 'error')])
+  expect(await host.requests()).toBe(0)
+
+  await setGrant(host.page, 'Bea', true)
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  await expect(button(alex, 'Play or pause')).toBeVisible()
+  await expect(locked).toHaveCount(0)
+  await setGrant(host.page, 'Chris', false)
+  await expect(control(alexForChris)).toHaveCount(0)
+  await expect(control(alex)).toBeVisible()
+  await expect(button(alexForChris, 'Play or pause')).toHaveCount(0)
+  await expect(button(alexForChris, 'Playback access required')).toBeVisible()
+  await focusShare(alexForChris)
+  await pressSpace(other.page, alexForChris, 'error')
+  expect(await host.requests()).toBe(0)
+
+  await focusShare(alex)
+  for (const modifier of ['Shift', 'Control', 'Alt', 'Meta']) await guest.page.keyboard.press(modifier + '+Space')
+  await alex.dispatchEvent('keydown', {key: ' ', code: 'Space', repeat: true})
+  await alex.dispatchEvent('keydown', {key: ' ', code: 'Space', isComposing: true})
+  expect(await host.requests()).toBe(0)
+
+  let requests = 0
+  async function checkSpace(result: Result = 'toggle') {
+    await pressSpace(guest.page, alex, result)
+    expect(await host.requests()).toBe(++requests)
+  }
+  // Space belongs to playback even if a text field or an interactive control has focus.
+  await alex.evaluate(tile => {
+    const field = document.createElement('input')
+    tile.appendChild(field)
+    field.focus()
+  })
+  await checkSpace()
+  await expect(alex.locator('input')).toHaveValue('')
+  await alex.locator('input').evaluate(field => field.remove())
+  const audio = button(guest.page, 'Audio')
+  await audio.focus()
+  await checkSpace()
+  await expect(audio).toHaveAttribute('aria-expanded', 'false')
+  await audio.click()
+  const volume = guest.page.getByLabel('Movie audio volume', {exact: true})
+  await volume.focus()
+  await checkSpace()
+  await expect(volume).toBeFocused()
+  await audio.click()
+  await button(guest.page, 'Share screen').click()
+  const picker = guest.page.getByRole('dialog', {name: 'Share screen'})
+  await expect(picker).toBeVisible()
+  const radio = picker.getByRole('radio', {name: 'Presentation'})
+  await radio.focus()
+  await expect(radio).not.toBeChecked()
+  await checkSpace()
+  await expect(radio).not.toBeChecked()
+  await guest.page.keyboard.press('Escape')
+  await expect(picker).toHaveCount(0)
+
+  const notice = host.page.locator('figure[data-kind=person][aria-label=Bea] [data-playback-notice]')
+  await expect(notice).toHaveCount(0)
+  await clearFocus(guest.page)
+  await Promise.all([
+    expect(notice.locator('svg.lucide-play')).toBeVisible(),
+    expect(notice).toHaveCSS('animation-name', 'playback-fade'),
+    checkSpace(),
+  ])
+  await expect(notice).toHaveCount(0)
+  await alex.hover()
+  await Promise.all([expect(notice).toBeVisible(), button(alex, 'Play or pause').click()])
+  expect(await host.requests()).toBe(++requests)
+  await expect(notice).toHaveCount(0)
+
+  await button(alex, 'Fullscreen').focus()
+  await checkSpace()
+  await expect(guest.page.locator('.stage')).toHaveAttribute('data-layout', 'sidebar')
+  await button(alex, 'Fullscreen').click()
+  await expect(guest.page.locator('.stage')).toHaveAttribute('data-layout', 'fullscreen')
+  await expect(alex).toBeFocused()
+  await host.respond('pause')
+  await button(alex, 'Exit fullscreen').focus()
+  await checkSpace('pause')
+  await expect(guest.page.locator('.stage')).toHaveAttribute('data-layout', 'fullscreen')
+  await host.respond('play')
+  await clearFocus(guest.page)
+  await checkSpace('play')
+  await host.respond('error')
+  await checkSpace('error')
+  await button(alex, 'Exit fullscreen').click()
+  await expect(guest.page.locator('.stage')).toHaveAttribute('data-layout', 'sidebar')
+
+  await button(other.page, 'Test movie').click()
+  await expect(chris.locator('video')).toBeVisible({timeout: 15000})
+  await expect(control(chris)).toBeVisible()
+  await setGrant(other.page, 'Bea', false)
+  await expect(control(chris)).toHaveCount(0)
+  await focusShare(chris)
+  await pressSpace(guest.page, chris, 'error')
+  expect(await other.requests()).toBe(0)
+  await setGrant(other.page, 'Bea', true)
+  await expect(control(chris)).toBeVisible()
+  await focusShare(chris)
+  await clearFocus(guest.page)
+  await alex.hover()
+  await guest.page.emulateMedia({reducedMotion: 'reduce'})
+  await pressSpace(guest.page, chris, 'toggle', true)
+  await guest.page.emulateMedia({reducedMotion: 'no-preference'})
+  expect(await other.requests()).toBe(1)
+  expect(await host.requests()).toBe(requests)
+  expect(await guest.requests()).toBe(0)
+
+  await setGrant(host.page, 'Bea', false)
+  await expect(control(alex)).toHaveCount(0)
+  await expect(button(alex, 'Play or pause')).toHaveCount(0)
+  await expect(locked).toBeVisible()
+  await expect(control(chris)).toBeVisible()
+  await focusShare(alex)
+  await Promise.all([expect(guidance).toBeVisible(), pressSpace(guest.page, alex, 'error')])
+  expect(await host.requests()).toBe(requests)
+  expect(await other.requests()).toBe(1)
+  await setGrant(host.page, 'Chris', true)
+  await expect(control(alexForChris)).toBeVisible()
+  await expect(control(alex)).toHaveCount(0)
+  await host.respond('toggle')
+  await focusShare(alexForChris)
+  await Promise.all([
+    expect(host.page.locator('figure[data-kind=person][aria-label=Chris] [data-playback-notice]')).toBeVisible(),
+    pressSpace(other.page, alexForChris, 'toggle'),
+  ])
+  expect(await host.requests()).toBe(++requests)
+})
+
+async function startSharing(page: Page, source: string) {
+  await button(page, 'Share screen').click()
+  const picker = page.getByRole('dialog', {name: 'Share screen'})
+  await picker.getByRole('radio', {name: source, exact: true}).check()
+  await button(picker, 'Start sharing').click()
+  await expect(picker).toHaveCount(0)
+  await expect(share(page, 'You')).toContainText(source)
+}
+
+test('only the presenter requests playback access, and can retry a denial without restarting the share', async ({openClient}) => {
+  const host = await openClient('Alex')
+  const guest = await openClient('Bea', await inviteLink(host.page))
+  const alex = share(guest.page, 'Alex')
+  await expect(host.page.getByText('connected · 2 people')).toBeVisible()
+  await host.client.evaluate(({ipcMain}) => {
+    ipcMain.removeHandler('playback-access')
+    let attempts = 0
+    ipcMain.handle('playback-access', () => ++attempts === 1
+      ? {ok: false, error: 'Allow Electron.app in System Settings → Privacy & Security → Accessibility.'}
+      : {ok: true, value: 'ready'})
+  })
+  await startSharing(host.page, 'Presentation')
+  await expect(host.page.getByRole('alert')).toContainText('Accessibility')
+  if (process.platform === 'darwin') await expect(button(host.page, 'Open Settings')).toBeVisible()
+  await expect(alex.locator('video')).toBeVisible()
+  await expect(control(alex)).toHaveCount(0)
+  await pressSpace(guest.page, alex, 'error')
+  expect(await host.requests()).toBe(0)
+  await button(host.page, 'Playback access').click()
+  await button(host.page, 'Enable playback control').click()
+  await expect(control(alex)).toBeVisible()
+  await pressSpace(guest.page, alex, 'toggle')
+  expect(await host.requests()).toBe(1)
+  await button(host.page, 'Stop sharing').click()
+  await expect(alex).toHaveCount(0)
+  await button(host.page, 'Share screen').click()
+  const picker = host.page.getByRole('dialog', {name: 'Share screen'})
+  const consent = picker.getByRole('checkbox', {name: /Allow viewers to play or pause/})
+  await expect(consent).toBeChecked()
+  await consent.uncheck()
+  await picker.getByRole('radio', {name: 'Presentation'}).check()
+  await button(picker, 'Start sharing').click()
+  await expect(alex.locator('video')).toBeVisible()
+  await expect(control(alex)).toHaveCount(0)
+  await pressSpace(guest.page, alex, 'error')
+  expect(await host.requests()).toBe(1)
+})
+
+test('revocation survives room updates, while new shares and late arrivals get fresh playback grants', async ({openClient}) => {
+  const host = await openClient('Alex')
+  const invite = await inviteLink(host.page)
+  const guest = await openClient('Bea', invite)
+  const alex = share(guest.page, 'Alex')
+  await expect(host.page.getByText('connected · 2 people')).toBeVisible()
+  await button(host.page, 'Test movie').click()
+  await expect(control(alex)).toBeVisible()
+  await setGrant(host.page, 'Bea', false)
+  await expect(control(alex)).toHaveCount(0)
+
+  const other = await openClient('Chris', invite)
+  const alexForChris = share(other.page, 'Alex')
+  await expect(host.page.getByText('connected · 3 people')).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  await expect(control(alex)).toHaveCount(0)
+  await button(host.page, 'Turn camera on').click()
+  await expect(guest.page.locator('figure[data-kind=person][aria-label=Alex] video')).toBeVisible()
+  await expect(control(alex)).toHaveCount(0)
+  await expect(button(alex, 'Playback access required')).toBeVisible()
+  await focusShare(alex)
+  await pressSpace(guest.page, alex, 'error')
+  expect(await host.requests()).toBe(0)
+  await focusShare(alexForChris)
+  await pressSpace(other.page, alexForChris, 'toggle')
+  expect(await host.requests()).toBe(1)
+  await button(host.page, 'Stop sharing').click()
+  await expect(alex).toHaveCount(0)
+  await expect(alexForChris).toHaveCount(0)
+  await guest.page.keyboard.press('Space')
+  expect(await host.requests()).toBe(1)
+
+  await startSharing(host.page, 'Presentation')
+  await expect(alex).toContainText('Presentation')
+  await expect(alexForChris).toContainText('Presentation')
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  await focusShare(alex)
+  await pressSpace(guest.page, alex, 'toggle')
+  expect(await host.requests()).toBe(2)
+
+  await setGrant(host.page, 'Bea', false)
+  await expect(control(alex)).toHaveCount(0)
+  await button(guest.page, 'Leave').click()
+  await expect(host.page.getByText('connected · 2 people')).toBeVisible()
+  await expect(alex).toHaveCount(0)
+  await button(guest.page, 'Join room').click()
+  await expect(host.page.getByText('connected · 3 people')).toBeVisible()
+  await expect(alex.locator('video')).toBeVisible({timeout: 15000})
+  await expect(control(alex)).toBeVisible()
+  await focusShare(alex)
+  await pressSpace(guest.page, alex, 'toggle')
+  expect(await host.requests()).toBe(3)
+  await button(host.page, 'Leave').click()
+  await expect(alex).toHaveCount(0)
+  await expect(alexForChris).toHaveCount(0)
+})
+
+const pipWindows = (client: ElectronApplication) => client.windows().filter(page => page.url().endsWith('?pip=1'))
+
+async function focusPresenter(client: ElectronApplication) {
+  await client.evaluate(({BrowserWindow}) => {
+    const main = BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().endsWith('?pip=1'))!
+    if (main.isMinimized()) main.restore()
+    // macOS may coalesce focus changes across multiple test applications.
+    // Drive the lifecycle event without taking focus from the user's app.
+    main.isFocused = () => true
+    main.emit('focus')
+  })
+  await expect.poll(() => pipWindows(client).length).toBe(0)
+}
+
+async function floatPresenter(client: ElectronApplication, minimize = false) {
+  await client.evaluate(({BrowserWindow}, minimize) => {
+    const main = BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().endsWith('?pip=1'))!
+    main.isFocused = () => false
+    if (minimize) main.minimize()
+    else main.emit('blur')
+  }, minimize)
+  await expect.poll(() => pipWindows(client).length).toBe(1)
+  const pip = pipWindows(client)[0]
+  await expect(pip.locator('[data-pip-speaker]')).toBeVisible()
+  await expect.poll(() => client.evaluate(({BrowserWindow}) => {
+    const window = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('?pip=1'))
+    return {onTop: window?.isAlwaysOnTop(), visible: window?.isVisible(), muted: window?.webContents.isAudioMuted()}
+  })).toEqual({onTop: true, visible: true, muted: true})
+  return pip
+}
+
+test('floating picture-in-picture follows speakers and preserves playback access on window and display shares', async ({openClient}) => {
+  const host = await openClient('Alex')
+  const invite = await inviteLink(host.page)
+  const guest = await openClient('Bea', invite)
+  const other = await openClient('Chris', invite)
+  const alex = share(guest.page, 'Alex')
+  const alexForChris = share(other.page, 'Alex')
+  await expect(host.page.getByText('connected · 3 people')).toBeVisible()
+  await focusPresenter(host.client)
+  await startSharing(host.page, 'Presentation')
+  expect(pipWindows(host.client)).toHaveLength(0)
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  await button(guest.page, 'Test return').click()
+  const pip = await floatPresenter(host.client)
+  const speaker = pip.locator('[data-pip-speaker]')
+  await expect(speaker).toHaveText('Bea', {timeout: 15000})
+  await button(guest.page, 'Mute microphones').click()
+  await button(other.page, 'Turn camera on').click()
+  await button(other.page, 'Test return').click()
+  await expect(speaker).toHaveText('Chris', {timeout: 15000})
+  await expect.poll(() => pip.evaluate(() => {
+    const camera = document.querySelector('img')
+    return !!camera?.naturalWidth && camera.src.startsWith('data:image/jpeg;base64,')
+  }), {timeout: 15000}).toBe(true)
+  await button(other.page, 'Mute microphones').click()
+  await expect(speaker).toHaveText('Chris')
+
+  await alex.hover()
+  const notice = pip.locator('[data-playback-notice]')
+  await Promise.all([
+    expect(notice.locator('svg.lucide-play')).toBeVisible(),
+    expect(speaker).toHaveText('Bea'),
+    button(alex, 'Play or pause').click(),
+  ])
+  await expect(notice).toHaveCount(0)
+  await expect(speaker).toHaveText('Chris')
+  expect(await host.requests()).toBe(1)
+  await expect(pip.getByRole('button')).toHaveCount(1)
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+
+  await button(pip, 'Close picture-in-picture').click()
+  await expect.poll(() => pipWindows(host.client).length).toBe(0)
+  await focusPresenter(host.client)
+  await expect(share(host.page, 'You')).toContainText('Presentation')
+  await button(host.page, 'Enable picture-in-picture').click()
+  await expect(button(host.page, 'Disable picture-in-picture')).toBeVisible()
+  const reopened = await floatPresenter(host.client)
+  await expect(reopened.getByRole('button')).toHaveCount(1)
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  await focusPresenter(host.client)
+  await button(host.page, 'Disable picture-in-picture').click()
+  await expect(button(host.page, 'Enable picture-in-picture')).toBeVisible()
+  await button(host.page, 'Stop sharing').click()
+  await expect(alex).toHaveCount(0)
+  await startSharing(host.page, 'Entire display')
+  await expect(button(host.page, 'Disable picture-in-picture')).toBeVisible()
+  await expect(alex).toContainText('Entire display')
+  await expect(control(alex)).toBeVisible()
+  await expect(control(alexForChris)).toBeVisible()
+  const displayPip = await floatPresenter(host.client, true)
+  await expect(displayPip.locator('[data-pip-speaker]')).toHaveText('Chris')
+  await button(host.page, 'Stop sharing').click()
+  await expect.poll(() => pipWindows(host.client).length).toBe(0)
+  await expect(alex).toHaveCount(0)
+  await focusPresenter(host.client)
+})

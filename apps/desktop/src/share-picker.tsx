@@ -18,6 +18,7 @@ export function SharePicker({call, onClose, report}: {
   const [screenId, setScreenId] = useState('')
   const [loading, setLoading] = useState(true)
   const [starting, setStarting] = useState(false)
+  const [allowPlayback, setAllowPlayback] = useState(true)
   const {preferences} = call
   const selected = screens.find(screen => screen.id === screenId)
 
@@ -54,7 +55,7 @@ export function SharePicker({call, onClose, report}: {
     const current = request.current
     setStarting(true)
     try {
-      await call.add('share', selected)
+      await call.add('share', selected, undefined, allowPlayback)
       if (current !== request.current) return
       if (selected.id.startsWith('screen:')) preferences.choose('screen', selected.id)
     } catch (error) {
@@ -84,6 +85,12 @@ export function SharePicker({call, onClose, report}: {
       {!screens.length && <p role="status">{loading ? 'Finding screens and windows…' : 'No screens or windows found.'}</p>}
     </div>
     <div className="share-footer">
+      {call.supportsPlayback && <label className="playback-consent">
+        <input type="checkbox" checked={allowPlayback} disabled={starting} onChange={event => setAllowPlayback(event.target.checked)}/>
+        <span>Allow viewers to play or pause
+          <small>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.</small>
+        </span>
+      </label>}
       <button type="button" className="primary" disabled={!selected || loading || starting} onClick={start}>
         {starting ? 'Starting…' : 'Start sharing'}
       </button>

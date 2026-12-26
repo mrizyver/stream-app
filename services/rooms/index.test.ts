@@ -83,6 +83,7 @@ describe('room service', () => {
       expect.objectContaining({ name: roomName, maxParticipants: 5 }),
     )
     expect(room.invite).not.toBe(room.hostKey)
+    expect((await post('join', {transport: 'p2p', invite: room.invite, name: 'Sam'})).status).toBe(409)
     const { status, body, headers: joinHeaders } = await post('join', { invite: room.invite, name: '  Sam  ' })
     expect(joinHeaders.get('cache-control')).toBe('no-store')
     expect(status).toBe(200)

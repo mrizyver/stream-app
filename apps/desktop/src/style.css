@@ -21,10 +21,12 @@ button, select, input[type=range] { cursor: pointer }
 button { display: inline-grid; place-items: center; padding: 0; width: 40px; height: 40px; flex-shrink: 0; position: relative }
 button:hover, select:hover { background: #343c48 }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
-button[data-tip]:is(:hover, :focus-visible)::after {
+/* Keep the default placement easy to override in toolbars and panels. */
+button:where([data-tip]:is(:hover, :focus-visible))::after {
   content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 4;
-  white-space: nowrap; padding: 5px 9px; background: #303741; border-radius: 6px;
-  color: #eef1f5; font-size: 13px; font-weight: 500; pointer-events: none
+  width: max-content; white-space: nowrap; padding: 5px 9px;
+  background: #252c36; border: 1px solid #414b59; border-radius: 7px; box-shadow: 0 3px 10px #0005;
+  color: #f5f8ff; font-size: 12px; line-height: 16px; font-weight: 500; pointer-events: none
 }
 button:disabled { opacity: .5; cursor: default }
 .primary { background: var(--accent); color: #261b14; font-weight: 650 }
@@ -55,6 +57,7 @@ label { display: grid; gap: 7px }
 input, select { color: #eef1f5; width: 100% }
 form small { text-align: center }
 .workspace {
+  --call-bar-height: 68px;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -62,6 +65,7 @@ form small { text-align: center }
   padding: 12px 12px 0;
 }
 #root:has(.workspace) { height: 100vh; min-height: 0; overflow: hidden }
+#root:has(.workspace) .error-header span { max-height: 28vh; overflow-y: auto }
 .call-content { display: flex; gap: 12px; flex: 1; min-height: 0 }
 aside {
   width: clamp(312px, 28vw, 360px);
@@ -72,13 +76,28 @@ aside {
   background: #191e25;
 }
 aside > label + label { margin-top: 16px }
+.video-settings {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin: 20px 0;
+  padding: 0;
+  border: 0;
+}
+.video-settings legend { padding: 0 0 10px; font-size: 16px; font-weight: 600 }
+.video-settings label { grid-template-columns: 1fr 96px; align-items: center }
+.video-settings select { padding: 6px 9px }
+.video-settings .adaptive-video { grid-template-columns: auto 1fr; cursor: pointer }
+.adaptive-video input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer }
+.video-settings small { color: var(--accent) }
+.video-settings small:empty { display: none }
 aside .heading button { height: 34px; width: 34px }
 aside .row h3 { margin-right: auto }
 .call-bar {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  height: 68px;
+  height: var(--call-bar-height);
   padding: 0 6px;
   flex: none;
 }
@@ -132,6 +151,9 @@ section { margin-top: 20px }
 .source strong { flex-basis: 100% }
 .source input[type=range] { min-width: 50px }
 .source select { font-size: 13px; padding: 6px }
+.playback-grants small { display: block; margin: 6px 0 12px }
+.playback-grants .row { margin-top: 8px }
+.playback-grants button[aria-pressed=true] { color: var(--accent) }
 .heading h2 { margin-right: auto }
 .row button { width: 34px; height: 34px }
 .row button svg { width: 17px; height: 17px }

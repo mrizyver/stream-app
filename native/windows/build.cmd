@@ -2,7 +2,7 @@
 setlocal
 pushd "%~dp0"
 if not exist "..\..\.tools" mkdir "..\..\.tools"
-cl /nologo /std:c++17 /EHsc /O2 /W4 /MT /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=NTDDI_WIN10_FE /Fo:..\..\.tools\capture.obj /Fe:audio-capture.exe capture.cpp ole32.lib mmdevapi.lib
+cl /nologo /std:c++17 /EHsc /O2 /W4 /MT /D_WIN32_WINNT=0x0A00 /DNTDDI_VERSION=NTDDI_WIN10_FE /Fo:..\..\.tools\capture.obj /Fe:audio-capture.exe capture.cpp ole32.lib mmdevapi.lib windowsapp.lib
 set "result=%ERRORLEVEL%"
 popd
 exit /b %result%

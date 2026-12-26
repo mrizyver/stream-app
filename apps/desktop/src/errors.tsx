@@ -3,13 +3,14 @@ import {ChevronDown, ChevronUp, Settings, X} from 'lucide-react'
 import {IconButton} from './controls'
 import {DevicePermissionError} from './devices'
 
-type Permission = 'camera' | 'microphone' | 'screen' | 'audio'
+type Permission = 'camera' | 'microphone' | 'screen' | 'audio' | 'accessibility'
 export type Problem = {message: string; permission?: Permission}
 
 export function describeError(error: unknown, permission?: Permission): Problem {
   const message = (error instanceof Error ? error.message : String(error))
     .replace(/^Error invoking remote method '[^']+':\s*/, '')
     .replace(/^Error:\s*/, '')
+  if (message.includes('Privacy & Security → Accessibility')) return {message, permission: 'accessibility'}
   return {message, permission: error instanceof DevicePermissionError ? error.permission : permission}
 }
 

@@ -88,6 +88,9 @@ it('requests screen discovery before reading macOS consent and discards results 
   await openSettings('audio', false)
   expect(electron.shell.openExternal).toHaveBeenCalledWith(
     'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
+  await openSettings('accessibility', false)
+  expect(electron.shell.openExternal).toHaveBeenCalledWith(
+    'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
 })
 
 it('treats a canceled Linux picker as empty and distinguishes Wayland and X11 failures', async () => {

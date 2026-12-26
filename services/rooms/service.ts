@@ -1,10 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk'
+import { signalHub } from './signal.js'
 
 export interface Credentials {
-  url: string
-  apiKey: string
-  apiSecret: string
+  url?: string
+  apiKey?: string
+  apiSecret?: string
 }
 
 type Value = string | number | null
@@ -99,12 +100,15 @@ function roomMissing(error: unknown) {
 }
 
 export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDatabase) {
-  const endpoint = new URL(url)
-  if (!['ws:', 'wss:'].includes(endpoint.protocol) || !apiKey || !apiSecret) {
-    throw new Error('Expected a LiveKit WebSocket URL and server credentials')
+  let livekit: RoomServiceClient | undefined
+  if (url || apiKey || apiSecret) {
+    const endpoint = new URL(url ?? '')
+    if (!['ws:', 'wss:'].includes(endpoint.protocol) || !apiKey || !apiSecret) {
+      throw new Error('Expected a LiveKit WebSocket URL and server credentials')
+    }
+    endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:'
+    livekit = new RoomServiceClient(endpoint.href.replace(/\/$/, ''), apiKey, apiSecret)
   }
-  endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:'
-  const livekit = new RoomServiceClient(endpoint.href.replace(/\/$/, ''), apiKey, apiSecret)
   db.exec(`
     CREATE TABLE IF NOT EXISTS rooms (
       id TEXT PRIMARY KEY,
@@ -124,7 +128,20 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
       identity TEXT NOT NULL REFERENCES reservations(identity) ON DELETE CASCADE,
       name_hash TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS p2p_rooms (
+      room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+      activity INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS p2p_sessions (
+      identity TEXT PRIMARY KEY REFERENCES reservations(identity) ON DELETE CASCADE,
+      token_hash TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL
+    );
   `)
+  const signals = signalHub(db)
+  const isP2p = db.prepare('SELECT 1 FROM p2p_rooms WHERE room_id = ?')
+  const addP2p = db.prepare('INSERT INTO p2p_rooms VALUES (?, ?)')
+  const addSession = db.prepare('INSERT INTO p2p_sessions VALUES (?, ?, ?)')
   const byInvite = db.prepare('SELECT id FROM rooms WHERE invite_hash = ? AND invite_expires_at > ?')
   const byHost = db.prepare('SELECT id, invite_hash FROM rooms WHERE host_hash = ?')
   const removeRoom = db.prepare('DELETE FROM rooms WHERE id = ?')
@@ -148,11 +165,16 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
     if (++bucket.count > requestsPerMinute) throw new RequestError(429, 'Too many requests. Try again in a minute.')
   }
 
-  async function createRoom() {
+  function requireLiveKit() {
+    if (!livekit) throw new RequestError(503, 'This server requires a client with peer-to-peer support.')
+    return livekit
+  }
+
+  async function createRoom(p2p: boolean) {
     const id = randomUUID()
     const invite = code()
     const hostKey = code()
-    await livekit.createRoom({
+    if (!p2p) await requireLiveKit().createRoom({
       name: id,
       maxParticipants: capacity,
       emptyTimeout: idleSeconds,
@@ -160,10 +182,13 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
     })
     try {
       const now = Date.now()
-      db.prepare('INSERT INTO rooms (id, invite_hash, host_hash, created_at, invite_expires_at) VALUES (?, ?, ?, ?, ?)')
-        .run(id, digest(invite), digest(hostKey), now, now + inviteLifetime)
+      db.transaction(() => {
+        db.prepare('INSERT INTO rooms (id, invite_hash, host_hash, created_at, invite_expires_at) VALUES (?, ?, ?, ?, ?)')
+          .run(id, digest(invite), digest(hostKey), now, now + inviteLifetime)
+        if (p2p) addP2p.run(id, now)
+      })
     } catch (error) {
-      await livekit.deleteRoom(id)
+      if (!p2p) await requireLiveKit().deleteRoom(id)
       throw error
     }
     return { invite, hostKey }
@@ -180,12 +205,16 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
     const room = byInvite.get(invite, Date.now())
     if (!room) throw new RequestError(404, 'Invalid or expired invite')
     const id = room.id as string
+    const p2p = !!isP2p.get(id)
+    if (p2p !== (body.transport === 'p2p')) {
+      throw new RequestError(409, 'This invitation requires a different version of Roomtone.')
+    }
 
     // Include grants that could still have been valid when the participant snapshot began.
     const snapshotAt = Date.now()
-    let connected
+    let connected: { identity: string }[] = []
     try {
-      connected = await livekit.listParticipants(id)
+      if (!p2p) connected = await requireLiveKit().listParticipants(id)
     } catch (error) {
       if (!roomMissing(error)) throw error
       removeRoom.run(id)
@@ -194,13 +223,18 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
     if (Date.now() - snapshotAt > tokenSeconds * 1000) {
       throw new RequestError(503, 'Room lookup timed out. Try again.')
     }
-    const {identity, expiresAt} = db.transaction(() => {
+    // A retry can recover a session without persisting its bearer token.
+    const tokenFor = (identity: string) => key
+      ? createHash('sha256').update('roomtone-p2p:').update(key).update(identity).digest('base64url').slice(0, 32)
+      : code()
+    const {identity, expiresAt, token: sessionToken} = db.transaction(() => {
       // Recheck the invite after the network call so end/rotate can invalidate in-flight joins.
       if (byInvite.get(invite, Date.now())?.id !== id) throw new RequestError(404, 'Invalid or expired invite')
       const previous = key && retry.get(key)
       if (previous) {
         if (previous.name_hash !== nameHash) throw new RequestError(409, 'Retry key already used with a different name')
-        return { identity: previous.identity as string, expiresAt: previous.expires_at as number }
+        const identity = previous.identity as string
+        return { identity, expiresAt: previous.expires_at as number, token: p2p ? tokenFor(identity) : undefined }
       } else {
         const occupied = new Set(connected.map(participant => participant.identity))
         for (const row of active.all(id, snapshotAt)) occupied.add(row.identity as string)
@@ -209,12 +243,15 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
         const expiresAt = Date.now() + tokenSeconds * 1000
         reserve.run(id, identity, expiresAt)
         if (key) remember.run(key, identity, nameHash)
-        return { identity, expiresAt }
+        const token = p2p ? tokenFor(identity) : undefined
+        if (token) addSession.run(identity, digest(token), name)
+        return { identity, expiresAt, token }
       }
     })
     // Retries reuse the seat and its original deadline. Never persist bearer tokens.
     const ttl = Math.floor((expiresAt - Date.now()) / 1000)
     if (ttl < 1) throw new RequestError(409, 'Join attempt expired. Start a new join.')
+    if (p2p) return { transport: 'p2p', identity, token: sessionToken }
     const access = new AccessToken(apiKey, apiSecret, { identity, name, ttl })
     access.addGrant({ room: id, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: false })
     const token = await access.toJwt()
@@ -227,6 +264,12 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
     if (!room || (!end && room.invite_hash === null)) throw new RequestError(404, 'Invalid or expired host key')
     const id = room.id as string
     if (end) {
+      if (isP2p.get(id)) {
+        removeRoom.run(id)
+        signals.end(id)
+        return {}
+      }
+      const livekit = requireLiveKit()
       // A failed deletion leaves the invite disabled and the host key usable for a retry.
       db.prepare('UPDATE rooms SET invite_hash = NULL WHERE id = ?').run(id)
       try {
@@ -269,10 +312,13 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
       if (request.method !== 'POST') throw new RequestError(405, 'Use POST')
       limit(request.peer)
       const body = await readBody(request)
+      if (body.transport !== undefined && body.transport !== 'p2p') {
+        throw new RequestError(400, 'Unknown transport')
+      }
       switch (request.url) {
         case '/rooms':
-          if (Object.keys(body).length) throw new RequestError(400, 'Expected an empty object')
-          return respond(200, await createRoom())
+          if (Object.keys(body).some(key => key !== 'transport')) throw new RequestError(400, 'Unexpected room field')
+          return respond(200, await createRoom(body.transport === 'p2p'))
         case '/join':
           return respond(200, await join(body))
         case '/rotate':
@@ -294,15 +340,24 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
   let closed = false
   let sweeping = false
   let cursor = ''
-  const candidates = db.prepare('SELECT id FROM rooms WHERE created_at <= ? AND id > ? ORDER BY id LIMIT 100')
+  const candidates = db.prepare(`
+    SELECT id FROM rooms WHERE created_at <= ? AND id > ?
+    AND id NOT IN (SELECT room_id FROM p2p_rooms) ORDER BY id LIMIT 100
+  `)
+  const staleP2p = db.prepare(`
+    DELETE FROM rooms WHERE id IN (SELECT room_id FROM p2p_rooms WHERE activity <= ?)
+    AND id NOT IN (SELECT room_id FROM reservations WHERE expires_at > ?)
+  `)
   async function cleanup() {
     const now = Date.now()
+    signals.cleanup()
+    staleP2p.run(now - idleSeconds * 1000, now)
     expire.run(now - tokenSeconds * 1000)
     for (const [address, bucket] of windows) if (bucket.until <= now) windows.delete(address)
     if (sweeping) return
     const ids = candidates.all(now - idleSeconds * 1000, cursor).map(row => row.id as string)
     cursor = ids.length === 100 ? ids[ids.length - 1] : ''
-    if (!ids.length) return
+    if (!ids.length || !livekit) return
     sweeping = true
     try {
       const live = new Set((await livekit.listRooms(ids)).map(room => room.name))
@@ -314,5 +369,5 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
     }
   }
   const hasRooms = () => !!db.prepare('SELECT 1 FROM rooms LIMIT 1').get()
-  return { handle, cleanup, hasRooms, close: () => { closed = true } }
+  return { handle, cleanup, hasRooms, signals, limit, close: () => { closed = true; signals.close() } }
 }

@@ -1,9 +1,12 @@
-import {Room, RoomEvent, Track, type LocalTrackPublication, type RemoteVideoTrack} from 'livekit-client'
+import {Room, RoomEvent, Track, type RemoteVideoTrack} from 'livekit-client'
 import {decodeSource, defaultMix, encodeSource, type Device, type JoinReply, type Mix, type Source} from './contracts'
 import {captureAudio} from './pcm'
 import {Playback} from './playback'
 import {AudioInput} from './input'
-import {openDevice, selectedInput} from './devices'
+import {cameraConstraints, openDevice, selectedInput} from './devices'
+import {Mesh} from './mesh'
+import {PlaybackControl} from './playback-control'
+import {screenConstraints, type VideoSettings} from './quality'
 import {availableChoice, remember, type Preferences} from './preferences'
 
 type Incoming = {
@@ -17,7 +20,7 @@ type Incoming = {
 type Outgoing = {
   source: Source
   track: MediaStreamTrack
-  publication?: LocalTrackPublication
+  publication?: {mute: () => Promise<unknown>; unmute: () => Promise<unknown>}
   stop: () => void
   input?: string
   audio?: AudioInput
@@ -31,6 +34,34 @@ const kinds = {
 
 export class Call {
   readonly room = new Room({adaptiveStream: true, dynacast: true})
+  private mesh?: Mesh
+  private playbackShare?: string
+  private requestingPlayback?: string
+  playbackNotice?: {peer: string; share: string; id: number}
+  private noticeTimer?: ReturnType<typeof setTimeout>
+  private noticeId = 0
+  private readonly playback = new PlaybackControl(
+    (peer, share, local) => {
+      if (this.closed || this.mesh?.state !== 'connected' || !this.mesh.peers.has(peer)) return false
+      const entry = local ? this.outgoing.get(share) : this.incoming.get(peer + '/' + share)
+      return (!local || this.canGrantPlayback) && entry?.source.kind === 'share' && entry.track.readyState === 'live'
+    },
+    (peer, message) => this.mesh?.sendPlayback(peer, message) ?? false,
+    () => window.desktop.playPause(),
+    () => this.changed(),
+    error => this.fail(error),
+    peer => !this.closed && this.mesh?.state === 'connected' && this.mesh.peers.has(peer),
+    (peer, share) => {
+      if (!this.hasPlaybackGrant(share, peer)) return
+      this.playbackNotice = {peer, share, id: ++this.noticeId}
+      clearTimeout(this.noticeTimer)
+      this.noticeTimer = setTimeout(() => {
+        this.playbackNotice = undefined
+        this.changed()
+      }, 350)
+      this.changed()
+    },
+  )
   readonly context = new AudioContext({sampleRate: 48000})
   readonly incoming = new Map<string, Incoming>()
   readonly outgoing = new Map<string, Outgoing>()
@@ -64,10 +95,85 @@ export class Call {
 
   async connect(reply: JoinReply) {
     await this.context.resume()
+    if (reply.transport === 'p2p') {
+      this.mesh = new Mesh(reply, () => this.outgoing.values(), () => this.videoSettings,
+        () => this.sync(), error => this.fail(error), () => this.close(),
+        (peer, message) => void this.playback.receive(peer, message))
+      await this.mesh.connect()
+      return
+    }
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(reply.url).hostname)
     // The local SFU advertises loopback candidates. Public STUN is only needed for remote deployments.
     await this.room.connect(reply.url, reply.token, local ? {rtcConfig: {iceServers: []}} : {})
     this.sync()
+  }
+
+  get participants() { return this.mesh?.participants ?? this.room.remoteParticipants }
+  get identity() { return this.mesh?.reply.identity ?? this.room.localParticipant.identity }
+  get state() { return this.mesh?.state ?? this.room.state }
+  get supportsPlayback() { return this.mesh?.state === 'connected' }
+  get canGrantPlayback() { return this.supportsPlayback && !!this.playbackShare }
+  hasPlaybackGrant(share: string, peer: string) { return this.playback.hasGrant(share, peer) }
+  setPlaybackGrant(share: string, peer: string, allowed: boolean) { this.playback.setGrant(share, peer, allowed) }
+  async enablePlayback(share: string) {
+    const entry = this.outgoing.get(share)
+    if (!this.supportsPlayback || entry?.source.kind !== 'share' || this.requestingPlayback === share) return
+    this.requestingPlayback = share
+    try {
+      await window.desktop.requestPlaybackAccess()
+      if (this.outgoing.get(share) !== entry || this.closed) return
+      this.playbackShare = share
+      this.syncPlayback()
+      this.changed()
+    } catch (error) {
+      if (this.outgoing.get(share) === entry && !this.closed) this.fail(error)
+    } finally {
+      if (this.requestingPlayback === share) this.requestingPlayback = undefined
+    }
+  }
+  canControlPlayback(owner: string, share: string) { return this.playback.canControl(owner, share) }
+  togglePlayback(owner: string, share: string) { return this.playback.toggle(owner, share) }
+  get videoSettings() { return this.preferences.videoSettings }
+  get videoStatus() {
+    const peers = [...(this.mesh?.peers.values() ?? [])]
+    const camera = [...this.outgoing.values()].some(entry => entry.source.kind === 'camera')
+    const share = [...this.outgoing.values()].some(entry => entry.source.kind === 'share')
+    if (peers.some(({plan}) => share && !plan.share)) return 'Screen paused for a slow connection'
+    if (peers.some(({plan}) => share && plan.share < this.videoSettings.share)) return 'Screen quality reduced'
+    if (peers.some(({plan}) => camera && !plan.camera)) return 'Camera paused for a slow connection'
+    if (peers.some(({plan}) => camera && plan.camera < this.videoSettings.camera)) return 'Camera quality reduced'
+    return ''
+  }
+
+  async setVideoSettings(settings: VideoSettings) {
+    this.preferences.videoSettings = settings
+    this.preferences.save()
+    this.changed()
+    for (const entry of this.outgoing.values()) {
+      if (entry.source.kind === 'camera') await entry.track.applyConstraints(cameraConstraints(settings))
+      if (entry.source.kind === 'share') await entry.track.applyConstraints(screenConstraints(settings))
+    }
+    await this.refreshPeers()
+  }
+
+  private async refreshPeers() {
+    await Promise.all([...(this.mesh?.peers.values() ?? [])].map(peer => peer.refresh()))
+  }
+
+  private testPeer(name: string) {
+    const peer = [...(this.mesh?.peers.values() ?? [])].find(item => item.person.name === name)
+    if (!window.desktop.testMode || !peer) throw Error('Test peer unavailable')
+    return peer
+  }
+
+  testBandwidth(name: string, value: number | null) { return this.testPeer(name).setBandwidth(value) }
+  testBandwidthState(name: string) { return this.testPeer(name).plan }
+
+  async reconnect() {
+    if (this.mesh) return this.mesh.reconnect()
+    const ready = new Promise<void>(resolve => this.room.once(RoomEvent.Reconnected, () => resolve()))
+    await this.room.simulateScenario('full-reconnect')
+    await ready
   }
 
   fail(error: unknown) {
@@ -86,6 +192,13 @@ export class Call {
   private sync() {
     if (this.closed) return
     const live = new Set<string>()
+    for (const [identity, peer] of this.mesh?.peers ?? []) {
+      for (const entry of peer.incoming.values()) {
+        const key = identity + '/' + entry.source.id
+        live.add(key)
+        this.receive({key, source: entry.source, track: entry.track, muted: entry.muted})
+      }
+    }
     for (const participant of this.room.remoteParticipants.values()) {
       const pairs = new Set([...participant.trackPublications.values()]
         .filter(pub => pub.track?.kind === Track.Kind.Audio)
@@ -102,23 +215,7 @@ export class Call {
           if (pub.track.getPlayoutDelay() !== delay) pub.track.setPlayoutDelay(delay)
         }
         live.add(key)
-        const existing = this.incoming.get(key)
-        if (existing?.track === track) {
-          existing.muted = pub.isMuted
-          continue
-        }
-        existing?.playback?.close()
-        const incoming: Incoming = {source, key, track, muted: pub.isMuted}
-        if (track.kind === 'audio') {
-          incoming.playback = new Playback(this.context, track, this.changed, error => this.fail(error), failed => {
-            this.failedOutputs.add(failed)
-            this.updateOutputs()
-          })
-          this.updatePlayback(incoming)
-        } else {
-          incoming.video = pub.track as RemoteVideoTrack
-        }
-        this.incoming.set(key, incoming)
+        this.receive({source, key, track, muted: pub.isMuted, video: pub.track as RemoteVideoTrack})
       }
     }
     for (const [key, incoming] of this.incoming) {
@@ -126,7 +223,32 @@ export class Call {
       incoming.playback?.close()
       this.incoming.delete(key)
     }
+    this.syncPlayback()
+    if (this.playbackNotice && !this.participants.has(this.playbackNotice.peer)) this.playbackNotice = undefined
     this.changed()
+  }
+
+  private syncPlayback() {
+    const share = [...this.outgoing.values()].find(entry => entry.source.kind === 'share')
+    this.playback.sync(share?.source.id, this.participants.keys())
+  }
+
+  private receive(incoming: Incoming) {
+    const existing = this.incoming.get(incoming.key)
+    if (existing?.track === incoming.track) {
+      existing.muted = incoming.muted
+      existing.source = incoming.source
+      return
+    }
+    existing?.playback?.close()
+    if (incoming.track.kind === 'audio') {
+      incoming.playback = new Playback(this.context, incoming.track, this.changed, error => this.fail(error), failed => {
+        this.failedOutputs.add(failed)
+        this.updateOutputs()
+      })
+      this.updatePlayback(incoming)
+    }
+    this.incoming.set(incoming.key, incoming)
   }
 
   setOutputs(devices: Device[]) {
@@ -201,6 +323,16 @@ export class Call {
     }
     this.changed()
     try {
+      if (this.mesh) {
+        entry.publication = {
+          mute: async () => { entry.track.enabled = false; await this.refreshPeers() },
+          unmute: async () => { entry.track.enabled = true; await this.refreshPeers() },
+        }
+        await Promise.all([...this.mesh.peers.values()].map(peer => peer.publish(entry)))
+        if (source.kind === 'share') this.syncPlayback()
+        this.changed()
+        return
+      }
       const media = source.kind === 'app' || source.kind === 'system'
       const publication = await this.room.localParticipant.publishTrack(entry.track, {
         name: encodeSource(source), source: kinds[source.kind], stream: source.pair ?? source.id,
@@ -219,14 +351,18 @@ export class Call {
     }
   }
 
-  async add(kind: 'mic' | 'camera' | 'app' | 'share', device: Device) {
-    if (this.closed) return
+  async add(kind: 'mic' | 'camera' | 'app' | 'share', device: Device, preview?: MediaStreamTrack, allowPlayback = true) {
+    if (this.closed) {
+      preview?.stop()
+      return
+    }
     const generation = this.captureGeneration
     const input = kind + ':' + device.id
     const exclusive = kind === 'camera' || kind === 'share'
     const pending = exclusive ? kind : input
     if (this.starting.has(pending) || [...this.outgoing.values()].some(entry =>
       entry.input === input || (exclusive && entry.source.kind === kind))) {
+      preview?.stop()
       throw Error('This source is already active.')
     }
     const id = crypto.randomUUID()
@@ -240,11 +376,13 @@ export class Call {
       let track: MediaStreamTrack
       if (kind === 'share') {
         await window.desktop.selectScreen(device.id)
-        const stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: 30}, audio: false})
+        const stream = await navigator.mediaDevices.getDisplayMedia({video: screenConstraints(this.videoSettings), audio: false})
         track = stream.getVideoTracks()[0]
+        track.contentHint = 'motion'
         source.pair = id
+        source.label = device.label
       } else {
-        track = await openDevice(kind, device.id)
+        track = preview ?? await openDevice(kind, device.id, this.videoSettings)
         source.label = track.label || device.label
       }
       if (generation !== this.captureGeneration || this.closed) {
@@ -258,10 +396,7 @@ export class Call {
         throw Error('This microphone is already active.')
       }
       await this.publish(source, track, undefined, input)
-      if (kind === 'share' && this.outgoing.has(id)) {
-        this.outgoing.get(id)!.source.label = device.label
-        this.changed()
-      }
+      if (kind === 'share' && allowPlayback) await this.enablePlayback(id)
     } finally {
       this.starting.delete(pending)
     }
@@ -369,9 +504,16 @@ export class Call {
     const entry = this.outgoing.get(id)
     if (!entry) return
     this.outgoing.delete(id)
+    if (this.playbackNotice?.share === id) this.playbackNotice = undefined
+    if (entry.source.kind === 'share') {
+      this.playbackShare = undefined
+      this.playback.sync()
+    }
     entry.track.onended = null
     entry.stop()
-    if (entry.publication) this.room.localParticipant.unpublishTrack(entry.track).catch(error => this.fail(error))
+    if (this.mesh) {
+      for (const peer of this.mesh.peers.values()) peer.remove(entry)
+    } else if (entry.publication) this.room.localParticipant.unpublishTrack(entry.track).catch(error => this.fail(error))
     if (entry.source.kind === 'share') {
       for (const other of this.outgoing.values()) {
         if (other.source.pair === id) this.remove(other.source.id)
@@ -383,12 +525,16 @@ export class Call {
   close() {
     if (this.closed) return
     this.closed = true
+    clearTimeout(this.noticeTimer)
+    this.playbackNotice = undefined
+    this.playback.sync()
     this.stopAll()
     for (const incoming of this.incoming.values()) incoming.playback?.close()
     this.incoming.clear()
     this.closing.forEach(fn => fn())
     this.closing.clear()
-    void this.room.disconnect()
+    if (this.mesh) this.mesh.close()
+    else void this.room.disconnect()
     void this.context.close()
     this.changed()
   }

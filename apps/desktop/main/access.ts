@@ -24,10 +24,11 @@ export async function requestAccess(kind: Input, testMode: boolean) {
   if (mac || status === 'denied') throw Error(accessHint(kind))
 }
 
-export async function openSettings(kind: Access, testMode: boolean) {
-  if (!['screen', 'camera', 'microphone', 'audio'].includes(kind)) throw Error('Invalid permission settings.')
+export async function openSettings(kind: Access | 'accessibility', testMode: boolean) {
+  if (!['screen', 'camera', 'microphone', 'audio', 'accessibility'].includes(kind)) throw Error('Invalid permission settings.')
   if (testMode) return
-  const section = kind === 'camera' ? 'Camera' : kind === 'microphone' ? 'Microphone' : 'ScreenCapture'
+  const section = kind === 'accessibility' ? 'Accessibility' : kind === 'camera' ? 'Camera' :
+    kind === 'microphone' ? 'Microphone' : 'ScreenCapture'
   if (mac) {
     await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_' + section)
   } else if (windows && (kind === 'camera' || kind === 'microphone')) {
