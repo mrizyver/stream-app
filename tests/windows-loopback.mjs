@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFile, execFileSync} from 'node:child_process'
+import {promisify} from 'node:util'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
@@ -103,9 +104,14 @@ try {
   })
   await Promise.all([render(call, callTone), render(external, browserTone)])
   const [included, excluded] = await Promise.all([
-    capture(null, {helper, target: pid}),
+    // The test runner is an ancestor of Electron. Use a sibling process so the
+    // helper can inspect the call without disabling its own process-tree guard.
+    promisify(execFile)(process.execPath, ['-e',
+      'const capture = ' + capture.toString() + '; capture(null, JSON.parse(process.argv[1])).then(data => process.stdout.write(data))',
+      JSON.stringify({helper, target: pid})], {maxBuffer: 8 * 1024 * 1024}).then(result => result.stdout),
     client.evaluate(capture, {helper, target: 'system'}),
   ])
+  console.log('Captured PCM bytes', {included: included.length * 3 / 4, excluded: excluded.length * 3 / 4})
   const positive = measure(included)
   const system = measure(excluded)
   console.log('Roomtone process tree', positive, 'System excluding Roomtone', system)

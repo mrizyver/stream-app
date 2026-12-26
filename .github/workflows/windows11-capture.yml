@@ -34,9 +34,14 @@ jobs:
         shell: pwsh
         run: |
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version
-          Get-Process -Id $PID | Select-Object SessionId
-          Get-Service Audiosrv, AudioEndpointBuilder | Select-Object Name, Status
-          Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Select-Object Status, FriendlyName
+          Write-Host "Session: $((Get-Process -Id $PID).SessionId)"
+          foreach ($service in 'AudioEndpointBuilder', 'Audiosrv') {
+            if ((Get-Service $service).Status -ne 'Running') { Start-Service $service }
+            Write-Host "$service status: $((Get-Service $service).Status)"
+          }
+          $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue)
+          Write-Host "Audio endpoints: $($endpoints.Count)"
+          $endpoints | Select-Object Status, FriendlyName | Format-Table
       - run: npm ci
       - run: npm run build
       - name: Build ARM64 process loopback helper
