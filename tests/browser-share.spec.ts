@@ -12,6 +12,7 @@ const file = process.env.ROOMTONE_SHARE_FILE
 const native = process.env.ROOMTONE_BROWSER_TEST === '1'
 const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
+const surface = process.env.ROOMTONE_SHARE_SURFACE
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
 const timeout = 45000
@@ -73,8 +74,10 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const tabAudio = await page.evaluate(() => window.desktop.tabAudio)
   console.log('Presenter', process.platform, display ? 'display' : 'window',
     tabAudio ? 'browser tab audio' : endpoint ? 'test endpoint loopback' : 'native system capture')
+  if (surface) expect(tabAudio, 'Expected Windows browser tab audio').toBe(true)
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
+  if (surface) args.push('--mute-audio')
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
   if (display) args.push('--start-fullscreen')
   const browser = await chromium.launch({channel, headless: false, args})
@@ -179,6 +182,8 @@ async function receive(page: Page) {
 test('real browser window, screen sound and microphone reach the viewer', async () => {
   test.setTimeout(180000)
   test.skip(!native, 'Set ROOMTONE_BROWSER_TEST=1 to allow browser audio and native capture')
+  if (surface && (sender !== 'guest' || !['window', 'display'].includes(surface) ||
+    testDisplay !== (surface === 'display'))) throw Error('Invalid capture surface configuration')
   if (role && (!file || !['host', 'guest'].includes(role))) throw Error('Set a host or guest role and private invite file')
   const root = await mkdtemp(join(tmpdir(), 'roomtone-browser-'))
   const clients: ElectronApplication[] = []
@@ -208,7 +213,7 @@ test('real browser window, screen sound and microphone reach the viewer', async 
     })
     await Promise.all(online)
     if (sender !== 'guest') await Promise.all([host && present(host), guest && receive(guest.page)])
-    if (sender !== 'host') await Promise.all([host && receive(host.page), guest && present(guest)])
+    if (sender !== 'host' && surface !== 'display') await Promise.all([host && receive(host.page), guest && present(guest)])
     if (testDisplay && sender === 'guest') {
       await Promise.all([host && receive(host.page), guest && present(guest, true)])
     }

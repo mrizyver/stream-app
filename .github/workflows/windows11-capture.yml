@@ -1,0 +1,43 @@
+name: Windows 11 browser capture
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows11-capture]
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        surface: [window, display]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+          architecture: arm64
+      - name: Check the desktop and audio services
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version
+          Get-Process -Id $PID | Select-Object SessionId
+          Get-Service Audiosrv, AudioEndpointBuilder | Select-Object Name, Status
+          Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue | Select-Object Status, FriendlyName
+      - run: npm ci
+      - run: npm run build
+      - name: Capture browser ${{ matrix.surface }} with tab audio
+        env:
+          ROOMTONE_BROWSER_TEST: '1'
+          ROOMTONE_BROWSER: chrome
+          ROOMTONE_TEST_DISPLAY: ${{ matrix.surface == 'display' && '1' || '0' }}
+          ROOMTONE_SHARE_SENDER: guest
+          ROOMTONE_SHARE_SURFACE: ${{ matrix.surface }}
+        run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
