@@ -301,11 +301,19 @@ async function receive(page: Page, client?: ElectronApplication) {
     await button(page, 'Fullscreen').focus()
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.fullscreenElement?.matches('figure[data-kind=share]'))
+    // The native window resizes after fullscreenchange. Wait for a new
+    // decoded frame and for the compositor to paint it at the new size.
+    await video.evaluate((element: HTMLVideoElement) => new Promise<void>(resolve => {
+      element.requestVideoFrameCallback(() => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    }))
+    await page.waitForTimeout(500)
     const viewer = await client!.evaluate(async ({BrowserWindow}) => {
-      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage()
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, {stayHidden: true, stayAwake: true})
       return image.toPNG().toString('base64')
     })
     await writeFile('evidence/07-viewer-fullscreen.png', Buffer.from(viewer, 'base64'))
+    await page.evaluate(() => document.exitFullscreen())
+    await expect(button(page, 'Fullscreen')).toBeAttached()
   }
   await micOn(page)
   await expect(video).toHaveCount(0)
