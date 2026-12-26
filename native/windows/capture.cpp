@@ -1,0 +1,279 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <tlhelp32.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <audioclientactivationparams.h>
+#include <audiopolicy.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
+#include "pcm.h"
+
+using namespace Microsoft::WRL;
+
+namespace {
+void check(HRESULT result, const char* operation) {
+    if (FAILED(result)) {
+        std::fprintf(stderr, "%s failed (0x%08lx)\n", operation, static_cast<unsigned long>(result));
+        throw "Windows audio error";
+    }
+}
+
+struct Handle {
+    HANDLE value;
+    explicit Handle(HANDLE handle) : value(handle) {
+        if (!value || value == INVALID_HANDLE_VALUE) throw "Cannot open Windows handle";
+    }
+    Handle(const Handle&) = delete;
+    ~Handle() { CloseHandle(value); }
+};
+
+struct Process {
+    DWORD parent;
+    std::wstring name;
+};
+using Processes = std::map<DWORD, Process>;
+
+Processes processes() {
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    if (!Process32FirstW(snapshot.value, &entry)) throw "Cannot enumerate processes";
+    Processes result;
+    do {
+        result.emplace(entry.th32ProcessID, Process{entry.th32ParentProcessID, entry.szExeFile});
+    } while (Process32NextW(snapshot.value, &entry));
+    if (GetLastError() != ERROR_NO_MORE_FILES) throw "Incomplete process list";
+    return result;
+}
+
+bool includes(const Processes& tree, DWORD root, DWORD pid) {
+    for (size_t depth = 0; pid && depth < tree.size(); ++depth) {
+        if (pid == root) return true;
+        auto found = tree.find(pid);
+        if (found == tree.end()) break;
+        pid = found->second.parent;
+    }
+    return false;
+}
+
+std::string jsonString(const std::wstring& text) {
+    int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), nullptr, 0, nullptr, nullptr);
+    if (!length) throw "Invalid process name";
+    std::string utf8(length, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(),
+        static_cast<int>(text.size()), utf8.data(), length, nullptr, nullptr);
+    std::string result = "\"";
+    for (char c : utf8) {
+        if (c == '"' || c == '\\') result += '\\';
+        result += c;
+    }
+    return result + '"';
+}
+
+void list() {
+    const auto tree = processes();
+    ComPtr<IMMDeviceEnumerator> devices;
+    check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)),
+          "Create device enumerator");
+    ComPtr<IMMDeviceCollection> outputs;
+    check(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &outputs), "List outputs");
+    UINT count = 0;
+    check(outputs->GetCount(&count), "Count outputs");
+    std::map<DWORD, std::wstring> apps;
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> device;
+        ComPtr<IAudioSessionManager2> manager;
+        ComPtr<IAudioSessionEnumerator> sessions;
+        check(outputs->Item(i, &device), "Get output");
+        check(device->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr,
+                               reinterpret_cast<void**>(manager.GetAddressOf())), "Get session manager");
+        check(manager->GetSessionEnumerator(&sessions), "List sessions");
+        int total = 0;
+        check(sessions->GetCount(&total), "Count sessions");
+        for (int j = 0; j < total; ++j) {
+            ComPtr<IAudioSessionControl> control;
+            ComPtr<IAudioSessionControl2> session;
+            AudioSessionState state;
+            DWORD pid = 0;
+            if (FAILED(sessions->GetSession(j, &control)) ||
+                FAILED(control->GetState(&state)) || state != AudioSessionStateActive ||
+                FAILED(control.As(&session)) || session->GetProcessId(&pid) != S_OK || !pid) continue;
+            auto current = tree.find(pid);
+            if (current == tree.end()) continue;
+            // Group browser audio workers under their matching application process.
+            for (size_t depth = 0; depth < tree.size(); ++depth) {
+                auto parent = tree.find(current->second.parent);
+                if (parent == tree.end() || parent->second.name != current->second.name) break;
+                current = parent;
+            }
+            apps[current->first] = current->second.name;
+        }
+    }
+    std::string result = "[";
+    for (const auto& [id, label] : apps) {
+        if (result.size() > 1) result += ',';
+        result += "{\"id\":\"" + std::to_string(id) + "\",\"label\":" + jsonString(label) + "}";
+    }
+    std::puts((result + "]").c_str());
+}
+
+class Activation final : public IActivateAudioInterfaceCompletionHandler, public IAgileObject {
+    LONG references = 1;
+public:
+    Handle ready{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+    HRESULT result = E_PENDING;
+    ComPtr<IAudioClient> client;
+
+    STDMETHODIMP QueryInterface(REFIID id, void** object) override {
+        if (!object) return E_POINTER;
+        if (id == __uuidof(IUnknown) || id == __uuidof(IActivateAudioInterfaceCompletionHandler))
+            *object = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
+        else if (id == __uuidof(IAgileObject))
+            *object = static_cast<IAgileObject*>(this);
+        else {
+            *object = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&references); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const auto count = InterlockedDecrement(&references);
+        if (!count) delete this;
+        return count;
+    }
+
+    STDMETHODIMP ActivateCompleted(IActivateAudioInterfaceAsyncOperation* operation) override {
+        ComPtr<IUnknown> object;
+        HRESULT status = operation->GetActivateResult(&result, &object);
+        if (FAILED(status)) result = status;
+        if (SUCCEEDED(result)) result = object.As(&client);
+        SetEvent(ready.value);
+        return S_OK;
+    }
+};
+
+ComPtr<IAudioClient> activate(DWORD pid, bool system) {
+    AUDIOCLIENT_ACTIVATION_PARAMS params{};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams.TargetProcessId = pid;
+    params.ProcessLoopbackParams.ProcessLoopbackMode = system
+        ? PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
+        : PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+    PROPVARIANT blob{};
+    blob.vt = VT_BLOB;
+    blob.blob.cbSize = sizeof(params);
+    blob.blob.pBlobData = reinterpret_cast<BYTE*>(&params);
+    ComPtr<Activation> callback;
+    callback.Attach(new Activation());
+    ComPtr<IActivateAudioInterfaceAsyncOperation> operation;
+    check(ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient),
+                                      &blob, callback.Get(), &operation), "Activate process loopback");
+    if (WaitForSingleObject(callback->ready.value, 5000) != WAIT_OBJECT_0)
+        throw "Audio activation failed";
+    check(callback->result, "Open process audio");
+    return callback->client;
+}
+
+bool inputOpen() {
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    if (GetFileType(input) != FILE_TYPE_PIPE) return true;
+    return PeekNamedPipe(input, nullptr, 0, nullptr, nullptr, nullptr) != FALSE;
+}
+
+void transfer(IAudioCaptureClient* capture, std::vector<float>& samples) {
+    UINT32 frames = 0;
+    check(capture->GetNextPacketSize(&frames), "Read packet size");
+    while (frames && inputOpen()) {
+        BYTE* data = nullptr;
+        DWORD flags = 0;
+        check(capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr), "Read samples");
+        const auto count = static_cast<std::size_t>(frames) * 2;
+        const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+        if (count > samples.size() || (!data && !silent)) {
+            capture->ReleaseBuffer(frames);
+            throw "Unexpected audio packet size";
+        }
+        convertPacket(reinterpret_cast<const std::int16_t*>(data), samples.data(), count, silent);
+        check(capture->ReleaseBuffer(frames), "Release packet");
+        DWORD bytes = static_cast<DWORD>(count * sizeof(float));
+        DWORD written = 0;
+        if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), samples.data(), bytes, &written, nullptr)
+            || written != bytes) throw "Audio output closed";
+        check(capture->GetNextPacketSize(&frames), "Read packet size");
+    }
+}
+
+void capture(DWORD pid, DWORD root, bool system) {
+    const auto tree = processes();
+    if (!includes(tree, root, GetCurrentProcessId())) throw "Invalid call process";
+    if (!system && (includes(tree, root, pid) || includes(tree, pid, root)))
+        throw "Cannot capture the call";
+    Handle target(OpenProcess(SYNCHRONIZE, FALSE, pid));
+    Handle event(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    auto client = activate(pid, system);
+    WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
+    check(client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK |
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        0, 0, &format, nullptr), "Initialize process loopback");
+    check(client->SetEventHandle(event.value), "Set audio event");
+    ComPtr<IAudioCaptureClient> stream;
+    check(client->GetService(IID_PPV_ARGS(&stream)), "Create capture stream");
+    UINT32 capacity = 0;
+    check(client->GetBufferSize(&capacity), "Read buffer size");
+    std::vector<float> samples(capacity * 2);
+    check(client->Start(), "Start capture");
+    struct Stop {
+        IAudioClient* client;
+        ~Stop() { client->Stop(); }
+    } stop{client.Get()};
+    HANDLE events[]{target.value, event.value};
+    while (inputOpen()) {
+        DWORD result = WaitForMultipleObjects(2, events, FALSE, 100);
+        if (result == WAIT_OBJECT_0) throw "Selected process stopped";
+        if (result == WAIT_OBJECT_0 + 1) transfer(stream.Get(), samples);
+        else if (result != WAIT_TIMEOUT) throw "Audio event failed";
+    }
+}
+
+DWORD processId(const std::string& value) {
+    if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
+        throw "Invalid process ID";
+    auto pid = std::strtoull(value.c_str(), nullptr, 10);
+    if (!pid || pid > MAXDWORD) throw "Invalid process ID";
+    return static_cast<DWORD>(pid);
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "Initialize COM");
+        struct Uninitialize { ~Uninitialize() { CoUninitialize(); } } com;
+        if (argc == 2 && std::string(argv[1]) == "list") {
+            list();
+        } else if (argc == 4 && std::string(argv[1]) == "capture") {
+            const bool system = std::string(argv[2]) == "system";
+            const DWORD root = processId(argv[3]);
+            capture(system ? root : processId(argv[2]), root, system);
+        } else {
+            throw "Usage: audio-capture list | capture <id|system> <callRootPid>";
+        }
+        return 0;
+    } catch (const char* error) {
+        std::fprintf(stderr, "audio-capture: %s\n", error);
+    } catch (...) {
+        std::fprintf(stderr, "audio-capture: unexpected failure\n");
+    }
+    return 1;
+}

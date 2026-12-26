@@ -1,0 +1,232 @@
+import {EventEmitter} from 'node:events'
+import {afterEach, beforeAll, beforeEach, expect, it, vi} from 'vitest'
+import type {Bridge} from '../src/contracts'
+
+const origin = 'roomtone-app://call'
+const page = origin + '/index.html'
+const frame = {url: page}
+const contents = Object.assign(new EventEmitter(), {
+  mainFrame: frame, getURL: () => page, send: vi.fn(), setWindowOpenHandler: vi.fn(),
+})
+const app = Object.assign(new EventEmitter(), {
+  isPackaged: false, getAppPath: () => '/app', whenReady: async () => {},
+  requestSingleInstanceLock: () => true,
+})
+const win = Object.assign(new EventEmitter(), {
+  webContents: contents, loadURL: vi.fn(), isDestroyed: () => false, focus: vi.fn(),
+})
+const sender = {sender: contents, senderFrame: frame}
+type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
+const handlers = new Map<string, Handler>()
+const ipc = Object.assign(new EventEmitter(), {
+  invoke: (channel: string, ...args: unknown[]) => handlers.get(channel)!(sender, ...args),
+})
+const permissions = {
+  setPermissionCheckHandler: vi.fn<Electron.Session['setPermissionCheckHandler']>(),
+  setPermissionRequestHandler: vi.fn<Electron.Session['setPermissionRequestHandler']>(),
+  setDisplayMediaRequestHandler: vi.fn<Electron.Session['setDisplayMediaRequestHandler']>(),
+}
+const getSources = vi.fn()
+const writeText = vi.fn()
+const spawn = vi.fn()
+let bridge: Bridge
+
+beforeAll(async () => {
+  vi.stubEnv('ROOMTONE_TEST', '0')
+  vi.stubEnv('ROOMTONE_SERVER', 'https://call.example')
+  vi.doMock('electron', () => ({
+    app, BrowserWindow: class { constructor() { return win } },
+    clipboard: {writeText}, ipcMain: {handle: handlers.set.bind(handlers)},
+    session: {defaultSession: permissions},
+    protocol: {registerSchemesAsPrivileged: vi.fn(), handle: vi.fn()},
+    desktopCapturer: {getSources}, systemPreferences: {getMediaAccessStatus: () => 'granted'},
+    ipcRenderer: ipc, contextBridge: {exposeInMainWorld: (_: string, api: Bridge) => { bridge = api }},
+  }))
+  vi.doMock('node:child_process', () => ({spawn, execFile: vi.fn()}))
+  await import('./main')
+  await import('./preload')
+  vi.unstubAllEnvs()
+})
+
+beforeEach(() => {
+  contents.send.mockClear()
+  writeText.mockClear()
+  spawn.mockReset()
+  getSources.mockReset()
+})
+afterEach(() => {
+  app.emit('before-quit')
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+
+it('allows media only for the trusted page, including Electron’s trailing slash', () => {
+  const check = permissions.setPermissionCheckHandler.mock.calls[0][0]!
+  const wc = contents as unknown as Electron.WebContents
+  const details = {isMainFrame: true, requestingUrl: page, securityOrigin: origin + '/'}
+  expect(check(wc, 'media', origin + '/', details)).toBe(true)
+  expect(check(wc, 'fullscreen', origin, details)).toBe(true)
+  expect(check(wc, 'display-capture', origin, details)).toBe(false)
+  expect(check(wc, 'automatic-fullscreen', origin, details)).toBe(false)
+  expect(check(wc, 'media', origin + '.example', details)).toBe(false)
+  expect(check(wc, 'media', origin, {...details, embeddingOrigin: 'https://other.example'})).toBe(false)
+  const request = permissions.setPermissionRequestHandler.mock.calls[0][0]!
+  const respond = vi.fn()
+  request(wc, 'media', respond, details)
+  request(wc, 'media', respond, {...details, isMainFrame: false})
+  request(wc, 'media', respond, {...details, requestingUrl: origin + '/other.html'})
+  expect(respond.mock.calls).toEqual([[true], [false], [false]])
+})
+
+it('rejects IPC from a subframe, a missing frame or another window before touching the clipboard', async () => {
+  const link = 'roomtone://join/' + 'a'.repeat(32)
+  const copy = handlers.get('copy-invite')!
+  for (const event of [{...sender, senderFrame: {...frame}}, {...sender, senderFrame: null},
+    {...sender, sender: {...contents}}]) {
+    expect(await copy(event, link)).toEqual({ok: false, error: 'Invalid sender.'})
+  }
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it('only copies canonical invitations and passes an IPC failure back through the preload', async () => {
+  const code = 'a'.repeat(32)
+  const valid = ['roomtone://join/' + code, 'https://call.example/join#' + code]
+  for (const link of valid) await bridge.copyInvite(link)
+  for (const link of [code, ' ' + valid[0], valid[0] + '?extra', 'https://other.example/join#' + code]) {
+    await expect(bridge.copyInvite(link)).rejects.toThrow(/Invalid|invitation/)
+  }
+  expect(writeText.mock.calls).toEqual(valid.map(link => [link]))
+})
+
+it('blocks unsupported routes and rejects redirects when sending a room request', async () => {
+  const fetch = vi.fn().mockResolvedValue({ok: false, json: async () => ({error: 'Room closed'})})
+  vi.stubGlobal('fetch', fetch)
+  await expect(bridge.request('../other' as 'join', {})).rejects.toThrow('Invalid request')
+  expect(fetch).not.toHaveBeenCalled()
+  await expect(bridge.request('join', {name: 'Guest'})).rejects.toThrow('Room closed')
+  const [url, options] = fetch.mock.calls[0]
+  expect(url.href).toBe('https://call.example/join')
+  expect(options).toMatchObject({method: 'POST', redirect: 'error', body: '{"name":"Guest"}'})
+})
+
+it('forwards only valid deep links and unsubscribes individual preload listeners', async () => {
+  const code = 'b'.repeat(32)
+  const preventDefault = vi.fn()
+  app.emit('open-url', {preventDefault}, 'roomtone://join/invalid')
+  expect(contents.send).not.toHaveBeenCalled()
+  app.emit('open-url', {preventDefault}, 'roomtone://join/' + code)
+  expect(preventDefault).toHaveBeenCalledTimes(2)
+  expect(await bridge.initialInvite()).toBe(code)
+  expect(contents.send).toHaveBeenCalledWith('invite', code)
+  const first = vi.fn()
+  const second = vi.fn()
+  const unsubscribe = bridge.onInvite(first)
+  const stop = bridge.onInvite(second)
+  ipc.emit('invite', {}, code)
+  unsubscribe()
+  ipc.emit('invite', {}, code)
+  stop()
+  expect(first.mock.calls).toEqual([[code]])
+  expect(second.mock.calls).toEqual([[code], [code]])
+})
+
+const screen = {id: 'screen:0:0', name: 'Desktop', thumbnail: {toDataURL: () => 'preview'}}
+
+it('discards late screen enumeration after canceling and clears a selection on navigation', async () => {
+  let resolve!: (screens: typeof screen[]) => void
+  const pending = new Promise<typeof screen[]>(done => { resolve = done })
+  getSources.mockReturnValueOnce(pending).mockResolvedValue([screen])
+  const result = bridge.screens()
+  await bridge.cancelScreen()
+  resolve([screen])
+  expect(await result).toEqual([])
+  await expect(bridge.selectScreen(screen.id)).rejects.toThrow('Choose a screen again')
+  expect(await bridge.screens()).toEqual([{id: screen.id, label: screen.name, thumbnail: 'preview'}])
+  await bridge.selectScreen(screen.id)
+  contents.emit('did-start-navigation')
+  const check = permissions.setPermissionCheckHandler.mock.calls[0][0]!
+  expect(check(contents as unknown as Electron.WebContents, 'display-capture', origin,
+    {isMainFrame: true, requestingUrl: page})).toBe(false)
+})
+
+it('serves a selected screen once and rejects audio and untrusted frames', async () => {
+  getSources.mockResolvedValue([screen])
+  await bridge.screens()
+  await bridge.selectScreen(screen.id)
+  const display = permissions.setDisplayMediaRequestHandler.mock.calls[0][0]!
+  const request = {frame: frame as Electron.WebFrameMain, securityOrigin: origin + '/',
+    videoRequested: true, audioRequested: false, userGesture: true}
+  const respond = vi.fn()
+  display({...request, audioRequested: true}, respond)
+  display({...request, frame: null}, respond)
+  display({...request, securityOrigin: origin + '.example'}, respond)
+  display(request, respond)
+  display(request, respond)
+  expect(respond.mock.calls).toEqual([[null], [null], [null], [{video: screen}], [null]])
+})
+
+it('rejects unsupported, malformed and duplicate capture requests before spawning another helper', async () => {
+  for (const [id, target] of [['mic', 'system'], ['../app', '13'], ['app', '-1'], ['app', '1;2']]) {
+    await expect(bridge.startCapture(id, target)).rejects.toThrow()
+  }
+  expect(spawn).not.toHaveBeenCalled()
+  const child = Object.assign(new EventEmitter(), {kill: vi.fn(), stdin: {end: vi.fn()}})
+  spawn.mockReturnValue(child)
+  await bridge.startCapture('app', '13')
+  await expect(bridge.startCapture('app', '14')).rejects.toThrow('Invalid capture request')
+  expect(spawn).toHaveBeenCalledTimes(1)
+  await bridge.stopCapture('app')
+  child.emit('exit')
+})
+
+it('drops samples and exit events from a stopped helper after its ID is reused', async () => {
+  vi.useFakeTimers()
+  const makeHelper = () => Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn(), stdin: {end: vi.fn()},
+  })
+  const first = makeHelper()
+  const next = makeHelper()
+  spawn.mockReturnValueOnce(first).mockReturnValueOnce(next)
+  await bridge.startCapture('app', '13')
+  await bridge.stopCapture('app')
+  await bridge.startCapture('app', '14')
+  first.stdout.emit('data', Buffer.from([1]))
+  first.emit('exit')
+  first.emit('close')
+  expect(contents.send).not.toHaveBeenCalled()
+  next.stdout.emit('data', Buffer.from([2]))
+  next.stderr.emit('data', Buffer.from('ENOENT'))
+  next.emit('close')
+  expect(contents.send).toHaveBeenNthCalledWith(1, 'samples', 'app', Uint8Array.of(2).buffer)
+  expect(contents.send).toHaveBeenNthCalledWith(2, 'failure', 'app', expect.stringContaining('Reinstall'))
+  vi.advanceTimersByTime(1500)
+  expect(first.kill).not.toHaveBeenCalledWith('SIGKILL')
+})
+
+it('force-stops an unresponsive helper after navigation and suppresses its late errors', async () => {
+  vi.useFakeTimers()
+  const child = Object.assign(new EventEmitter(), {kill: vi.fn(), stdin: {end: vi.fn()}})
+  spawn.mockReturnValue(child)
+  await bridge.startCapture('app', '13')
+  contents.emit('did-start-navigation')
+  await bridge.stopCapture('app')
+  vi.advanceTimersByTime(1499)
+  expect(child.kill).not.toHaveBeenCalledWith('SIGKILL')
+  vi.advanceTimersByTime(1)
+  expect(child.kill).toHaveBeenLastCalledWith('SIGKILL')
+  child.emit('error', Error('Late helper error'))
+  child.emit('close')
+  expect(contents.send).not.toHaveBeenCalled()
+})
+
+it('reports a helper spawn error once and permits retry with the same source ID', async () => {
+  const child = Object.assign(new EventEmitter(), {kill: vi.fn(), stdin: {end: vi.fn()}})
+  spawn.mockReturnValue(child)
+  await bridge.startCapture('app', '13')
+  child.emit('error', Error('spawn ENOENT'))
+  child.emit('close')
+  expect(contents.send).toHaveBeenCalledExactlyOnceWith('failure', 'app', expect.stringContaining('Reinstall'))
+  await bridge.startCapture('app', '13')
+  await bridge.stopCapture('app')
+  child.emit('exit')
+})

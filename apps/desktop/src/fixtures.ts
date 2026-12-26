@@ -1,0 +1,130 @@
+import {createPCM} from './pcm'
+import type {Call} from './session'
+
+const frequencies = [440, 660, 880, 1100]
+
+// All clients in this test share the same wall clock. Sample the decoded video
+// and the post-gain PCM before the muted Electron output, never the speakers.
+export function measureMovie(call: Call) {
+  const video = [...document.querySelectorAll('figure')].find(tile =>
+    tile.querySelector('figcaption span')?.textContent === 'Movie')!.querySelector('video')!
+  const meter = [...call.incoming.values()].find(item => item.source.label === 'Movie audio')!.playback!.meter
+  const pixels = document.createElement('canvas').getContext('2d', {willReadFrequently: true})!
+  const audio = new Float32Array(meter.fftSize)
+  const flashes: number[] = []
+  const pulses: number[] = []
+  let lit = false
+  let loud = false
+  let frame = 0
+  const inspect = () => {
+    pixels.drawImage(video, 0, 0, 1, 1, 0, 0, 1, 1)
+    const white = pixels.getImageData(0, 0, 1, 1).data[0] > 180
+    if (white && !lit) flashes.push(Date.now())
+    lit = white
+    frame = video.requestVideoFrameCallback(inspect)
+  }
+  frame = video.requestVideoFrameCallback(inspect)
+  const timer = setInterval(() => {
+    meter.getFloatTimeDomainData(audio)
+    const peak = audio.findIndex(value => Math.abs(value) > 0.3)
+    if (peak >= 0 && !loud) pulses.push(Date.now() - (audio.length - peak) / 48)
+    loud = peak >= 0
+  }, 8)
+  const stop = () => {
+    clearInterval(timer)
+    video.cancelVideoFrameCallback(frame)
+    call.offClose(stop)
+  }
+  call.onClose(stop)
+  return {flashes, pulses, stop}
+}
+
+export function probe(call: Call) {
+  return [...call.incoming.values()].flatMap(({source, playback}) => {
+    if (!playback) return []
+    const {meter, element} = playback
+    const data = new Float32Array(meter.fftSize)
+    meter.getFloatTimeDomainData(data)
+    const rms = Math.sqrt(data.reduce((sum, sample) => sum + sample ** 2, 0) / data.length)
+    const tones = frequencies.map(hz => {
+      let x = 0, y = 0
+      data.forEach((value, i) => {
+        const angle = 2 * Math.PI * hz * i / meter.context.sampleRate
+        x += value * Math.cos(angle)
+        y += value * Math.sin(angle)
+      })
+      return 2 * Math.hypot(x, y) / data.length
+    })
+    return [{label: source.label, rms, tones, sink: element.sinkId, playing: !element.paused && !element.muted}]
+  })
+}
+
+// The counter and tone envelope use the same sample clock. A flash marks each second.
+export async function publishFixture(call: Call, returnOnly: boolean) {
+  if (!window.desktop.testMode) throw Error('Test inputs are disabled.')
+  const context = call.context
+  const pair = crypto.randomUUID()
+  const labels = returnOnly ? ['Call return'] : ['Mic A', 'Mic B', 'Movie audio']
+  const inputs = await Promise.all(labels.map(() => createPCM(context)))
+  const canvas = document.createElement('canvas')
+  canvas.width = 640
+  canvas.height = 360
+  const draw = canvas.getContext('2d')!
+  const video = canvas.captureStream(30).getVideoTracks()[0]
+  const start = context.currentTime
+  const timestamps: number[] = []
+  if (!returnOnly) Object.assign(window, {movieTimestamps: timestamps})
+  let frame = 0
+  let lastVideo = -1
+  const timer = setInterval(() => {
+    const target = Math.round((context.currentTime - start) * 48000) + 2400
+    if (frame < target - 4800) frame = target - 4800
+    const count = target - frame
+    if (count <= 0) return
+    inputs.forEach((input, index) => {
+      if (input.track.readyState === 'ended') return
+      const samples = new Float32Array(count * 2)
+      const hz = frequencies[returnOnly ? 3 : index]
+      for (let n = 0; n < count; n++) {
+        const sample = frame + n
+        const pulse = index === 2 && sample % 48000 < 4800
+        const value = Math.sin(2 * Math.PI * hz * sample / 48000) * (pulse ? 0.55 : 0.16)
+        samples[n * 2] = samples[n * 2 + 1] = value
+      }
+      input.push(samples.buffer)
+    })
+    frame += count
+    // The worklet is fed 50 ms ahead. Draw the frame at the current clock position.
+    const number = Math.floor((frame - 2400) / 1600)
+    if (number === lastVideo) return
+    if (Math.floor(number / 30) !== Math.floor(lastVideo / 30)) timestamps.push(Date.now())
+    lastVideo = number
+    draw.fillStyle = number % 30 < 3 ? 'white' : '#162d45'
+    draw.fillRect(0, 0, 640, 360)
+    draw.fillStyle = '#ff9258'
+    draw.font = 'bold 84px monospace'
+    draw.fillText(String(number).padStart(6, '0'), 155, 204)
+  }, 10)
+  const stop = () => {
+    clearInterval(timer)
+    inputs.forEach(input => input.stop())
+    video.stop()
+  }
+  try {
+    const sources = inputs.map((input, i) => ({
+      id: crypto.randomUUID(), kind: i === 2 ? 'app' : 'mic',
+      label: labels[i], pair: i === 2 ? pair : undefined,
+    } as const))
+    for (const [i, input] of inputs.entries()) {
+      await call.publish(sources[i], input.track, () => {
+        input.stop()
+        if (inputs.every(item => item.track.readyState === 'ended')) clearInterval(timer)
+      })
+    }
+    if (returnOnly) video.stop()
+    else await call.publish({id: pair, kind: 'share', label: 'Movie', pair}, video)
+  } catch (error) {
+    stop()
+    throw error
+  }
+}

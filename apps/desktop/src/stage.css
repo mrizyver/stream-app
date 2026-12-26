@@ -1,0 +1,95 @@
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  gap: 10px;
+  overflow: hidden;
+}
+.stage[data-layout="grid"] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+}
+.stage[data-layout="grid"] > figure {
+  width: calc((100% + 10px) / var(--columns) - 10px);
+  height: calc((100% + 10px) / var(--rows) - 10px);
+}
+.stage[data-layout="sidebar"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 21%, 320px);
+  grid-template-rows: repeat(calc(var(--tiles) - 1), minmax(0, 1fr));
+}
+.stage[data-layout="sidebar"] > [data-focus="true"] { grid-row: 1 / -1; grid-column: 1 }
+.stage[data-layout="sidebar"] > figure:only-child { grid-column: 1 / -1 }
+.stage:is([data-layout="spotlight"], [data-layout="fullscreen"]) > figure[data-focus="false"] { display: none }
+.stage:is([data-layout="spotlight"], [data-layout="fullscreen"]) > figure { height: 100% }
+.stage[data-layout="fullscreen"] { background: black }
+.stage[data-layout="fullscreen"] > figure { border-radius: 0 }
+.stage figure {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #191f29;
+  container-type: size;
+}
+.stage figure[data-kind="share"] { background: #050608 }
+.stage figure[data-speaking="true"] { box-shadow: inset 0 0 0 2px var(--accent) }
+.stage figure[data-speaking="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.stage [data-kind="person"] video { object-fit: cover }
+.initial {
+  display: grid;
+  place-items: center;
+  width: clamp(24px, 33cqmin, 100px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  font-size: clamp(14px, 15cqmin, 42px);
+  font-weight: 500;
+  background: #39495b;
+  color: #e3ebf8;
+}
+.stage figure:nth-child(3n+2) .initial { background: #594338; color: #ffcfb4 }
+.stage figure:nth-child(3n+3) .initial { background: #344c48; color: #c4e5dc }
+.stage figcaption {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: calc(100% - 24px);
+  padding: 4px 9px;
+  background: #101318d9;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.stage figcaption :is(span, small) { overflow: hidden; text-overflow: ellipsis }
+.stage figcaption svg { flex-shrink: 0 }
+.stage [data-kind="share"] > figcaption { max-width: calc(100% - 72px) }
+.stage [data-kind="share"] > button { position: absolute; bottom: 12px; right: 12px; width: 36px; height: 36px }
+.stage [data-kind="share"] > button::after { top: auto; bottom: calc(100% + 6px) }
+.stage[data-layout="fullscreen"] > figure > button { top: 16px; right: 16px; bottom: auto; z-index: 3 }
+.stage[data-layout="fullscreen"] > figure > button::after { top: calc(100% + 6px); bottom: auto }
+.stage[data-layout="fullscreen"] > figure > :is(figcaption, button) { opacity: 0; transition: opacity .16s }
+.stage[data-layout="fullscreen"] > figure:is(:hover, :focus-within) > :is(figcaption, button) { opacity: 1 }
+@container (height < 160px) {
+  .stage figcaption { bottom: 6px; left: 6px; max-width: calc(100% - 12px); padding: 2px 6px; font-size: 12px }
+  .stage [data-kind="share"] > button { bottom: 6px; right: 6px; width: 30px; height: 30px }
+  .stage [data-kind="share"] > figcaption { max-width: calc(100% - 48px) }
+}
+@container (height < 110px) {
+  .initial { align-self: start; margin-top: 6px; width: min(36px, 43cqh) }
+}

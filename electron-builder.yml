@@ -1,0 +1,37 @@
+appId: local.roomtone.desktop
+productName: Roomtone
+directories:
+  output: out
+electronDist: node_modules/electron/dist
+files:
+  - dist/**
+  - package.json
+protocols:
+  - name: Roomtone invitation
+    schemes: [roomtone]
+mac:
+  minimumSystemVersion: '14.2'
+  target: [dmg]
+  entitlements: native/macos/Roomtone.entitlements.plist
+  entitlementsInherit: native/macos/Roomtone.entitlements.plist
+  extraResources:
+    - from: native/macos/audio-capture
+      to: native/macos/audio-capture
+  extendInfo:
+    NSMicrophoneUsageDescription: Share a selected microphone with people in your call.
+    NSCameraUsageDescription: Share your camera with people in your call.
+    NSAudioCaptureUsageDescription: Share sound from an application you choose.
+win:
+  target: [nsis]
+  extraResources:
+    - from: native/windows/audio-capture.exe
+      to: native/windows/audio-capture.exe
+linux:
+  target: [deb, rpm]
+  category: Network
+  desktop:
+    entry:
+      MimeType: x-scheme-handler/roomtone;
+  extraResources:
+    - from: native/linux/audio-capture
+      to: native/linux/audio-capture

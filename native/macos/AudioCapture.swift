@@ -1,0 +1,401 @@
+import AppKit
+import AVFoundation
+import CoreAudio
+import Darwin
+
+struct Failure: Error, CustomStringConvertible {
+    let description: String
+    init(_ message: String) { description = message }
+}
+
+func check(_ status: OSStatus, _ operation: String) throws {
+    if status != noErr { throw Failure("\(operation) failed (OSStatus \(status))") }
+}
+
+func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
+                               mElement: kAudioObjectPropertyElementMain)
+}
+
+func property<T>(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) throws {
+    var key = address(selector)
+    var size = UInt32(MemoryLayout<T>.size)
+    try withUnsafeMutablePointer(to: &value) { pointer in
+        try check(AudioObjectGetPropertyData(id, &key, 0, nil, &size, pointer), "Read audio property")
+    }
+}
+
+private func executablePath(_ pid: pid_t) -> String? {
+    var executable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard proc_pidpath(pid, &executable, UInt32(executable.count)) > 0 else { return nil }
+    return String(cString: executable)
+}
+
+// Keep the outer app prefix, including the trailing slash. Electron helpers
+// live in nested .app bundles under Contents/Frameworks.
+private func applicationPrefix(_ path: String) -> String? {
+    guard let marker = path.range(of: ".app/Contents/") else { return nil }
+    return String(path[..<marker.upperBound])
+}
+
+private struct ProcessIdentity: Equatable {
+    let pid: pid_t
+    let path: String
+    let startSeconds: UInt64
+    let startMicroseconds: UInt64
+
+    init(_ pid: pid_t) throws {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              let path = executablePath(pid) else { throw Failure("Audio process unavailable") }
+        self.pid = pid
+        self.path = path
+        startSeconds = info.pbi_start_tvsec
+        startMicroseconds = info.pbi_start_tvusec
+    }
+
+    func verify() throws {
+        guard try ProcessIdentity(pid) == self else { throw Failure("Audio process changed") }
+    }
+}
+
+struct AudioProcess {
+    let object: AudioObjectID
+    let pid: pid_t
+    let active: Bool
+
+    static func all() throws -> [AudioProcess] {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var key = address(kAudioHardwarePropertyProcessObjectList)
+        var size: UInt32 = 0
+        try check(AudioObjectGetPropertyDataSize(system, &key, 0, nil, &size), "Count audio processes")
+        if size == 0 { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        try check(AudioObjectGetPropertyData(system, &key, 0, nil, &size, &ids), "List audio processes")
+        return ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size).compactMap { object in
+            var pid: pid_t = 0
+            var active: UInt32 = 0
+            // A process can exit between the list and the property queries.
+            do {
+                try property(object, kAudioProcessPropertyPID, &pid)
+                try property(object, kAudioProcessPropertyIsRunningOutput, &active)
+                return AudioProcess(object: object, pid: pid, active: active != 0)
+            } catch { return nil }
+        }
+    }
+
+    var ancestors: [pid_t]? {
+        var path = [pid]
+        var current = pid
+        while current > 1 {
+            var info = proc_bsdshortinfo()
+            let size = Int32(MemoryLayout.size(ofValue: info))
+            guard proc_pidinfo(current, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size else { return nil }
+            let parent = pid_t(info.pbsi_ppid)
+            if parent == 1 { break }
+            guard parent > 1, !path.contains(parent) else { return nil }
+            path.append(parent)
+            current = parent
+        }
+        return path
+    }
+
+    var application: NSRunningApplication? {
+        guard let path = executablePath(pid) else { return nil }
+        // A terminal can launch an independent player. Only group helpers embedded in the same app.
+        return ancestors?.compactMap { NSRunningApplication(processIdentifier: $0) }.first { app in
+            guard let bundle = app.bundleURL, bundle.pathExtension == "app" else { return false }
+            return app.activationPolicy != .prohibited && path.hasPrefix(bundle.path + "/")
+        }
+    }
+}
+
+struct App: Encodable {
+    let id: String
+    let label: String
+}
+
+func listApps() throws {
+    var apps: [pid_t: App] = [:]
+    for process in try AudioProcess.all() where process.active && process.pid > 0 {
+        let app = process.application
+        let pid = app?.processIdentifier ?? process.pid
+        var name = [CChar](repeating: 0, count: 256)
+        guard app != nil || proc_name(pid, &name, UInt32(name.count)) > 0 else { continue }
+        apps[pid] = App(id: String(pid), label: app?.localizedName ?? String(cString: name))
+    }
+    let sorted = apps.values.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+    try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(sorted))
+}
+
+private func targets(_ selected: ProcessIdentity?, excluding root: ProcessIdentity) throws -> [AudioObjectID] {
+    try root.verify()
+    try selected?.verify()
+    let callBundle = applicationPrefix(root.path)
+    let selectedBundle = selected.flatMap { applicationPrefix($0.path) }
+    let ids = try AudioProcess.all().compactMap { process -> AudioObjectID? in
+        // Never admit a process with unknown ancestry. A newly created call
+        // process stays outside the tap even before the next refresh.
+        guard process.pid > 1, let path = process.ancestors else { return nil }
+        #if ROOMTONE_TEST
+        // Restrict the test universe before running the production exclusion logic.
+        // The entire call tree remains visible, including children created after startup.
+        if !path.contains(testPlayer) && !path.contains(root.pid) { return nil }
+        #endif
+        guard !path.contains(root.pid), !path.contains(getpid()),
+              let executable = executablePath(process.pid) else { return nil }
+        // A detached helper can have launchd as its parent. Exclude every
+        // executable in the call's bundle, even after reparenting.
+        if let callBundle, executable.hasPrefix(callBundle) { return nil }
+        if let bundleID = NSRunningApplication(processIdentifier: process.pid)?.bundleIdentifier,
+           bundleID == "local.roomtone.desktop" || bundleID.hasPrefix("local.roomtone.desktop.") {
+            return nil
+        }
+        if let selected {
+            guard path.contains(selected.pid) else { return nil }
+            // A terminal or launcher can have unrelated audio children.
+            guard process.pid == selected.pid || selectedBundle.map({ executable.hasPrefix($0) }) == true
+            else { return nil }
+        }
+        return process.object
+    }
+    // Fail closed on PID reuse while walking the process list.
+    try root.verify()
+    try selected?.verify()
+    return ids.sorted()
+}
+
+final class PCMWriter {
+    private let queue = DispatchQueue(label: "desktop-call.pcm", qos: .userInitiated)
+    private let slots = DispatchSemaphore(value: 16)
+    private let buffers: [AVAudioPCMBuffer]
+    private var next = 0
+    private let converter: AVAudioConverter?
+    private let output: AVAudioPCMBuffer
+    private let bytesPerFrame: UInt32
+    private let onError: (Error) -> Void
+
+    init(format: AudioStreamBasicDescription, onError: @escaping (Error) -> Void) throws {
+        var description = format
+        guard let input = AVAudioFormat(streamDescription: &description),
+              let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                         channels: 2, interleaved: true),
+              format.mBytesPerFrame > 0, format.mSampleRate > 0 else {
+            throw Failure("Unsupported audio format")
+        }
+        let frames: AVAudioFrameCount = 8192
+        let capacity = AVAudioFrameCount(ceil(Double(frames) * 48_000 / format.mSampleRate)) + 256
+        guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
+            throw Failure("Cannot allocate output buffer")
+        }
+        output = converted
+        bytesPerFrame = format.mBytesPerFrame
+        if input == target {
+            converter = nil
+        } else {
+            guard let resampler = AVAudioConverter(from: input, to: target) else {
+                throw Failure("Cannot convert audio to stereo 48 kHz")
+            }
+            converter = resampler
+        }
+        buffers = try (0..<16).map { _ in
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: frames) else {
+                throw Failure("Cannot allocate input buffer")
+            }
+            return buffer
+        }
+        self.onError = onError
+    }
+
+    // Only copy samples on the audio thread. A slow reader must never block Core Audio.
+    func receive(_ input: UnsafePointer<AudioBufferList>) {
+        let sources = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+        guard let first = sources.first, first.mDataByteSize > 0,
+              slots.wait(timeout: .now()) == .success else { return }
+        let buffer = buffers[next]
+        let frames = first.mDataByteSize / bytesPerFrame
+        let destinations = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
+        guard frames <= buffer.frameCapacity, sources.count == destinations.count else {
+            slots.signal()
+            return
+        }
+        buffer.frameLength = frames
+        for index in sources.indices {
+            let source = sources[index]
+            guard let data = source.mData, let target = destinations[index].mData,
+                  source.mDataByteSize == destinations[index].mDataByteSize else {
+                slots.signal()
+                return
+            }
+            memcpy(target, data, Int(source.mDataByteSize))
+        }
+        next = (next + 1) % buffers.count
+        queue.async { [self] in
+            defer { slots.signal() }
+            do { try send(buffer) }
+            catch { DispatchQueue.main.async { self.onError(error) } }
+        }
+    }
+
+    private func send(_ input: AVAudioPCMBuffer) throws {
+        let pcm: AVAudioPCMBuffer
+        if let converter {
+            var supplied = false
+            var error: NSError?
+            let status = converter.convert(to: output, error: &error) { _, flag in
+                if supplied {
+                    flag.pointee = .noDataNow
+                    return nil
+                }
+                supplied = true
+                flag.pointee = .haveData
+                return input
+            }
+            if status == .error { throw error ?? Failure("Audio conversion failed") }
+            pcm = output
+        } else {
+            pcm = input
+        }
+        let buffer = pcm.audioBufferList.pointee.mBuffers
+        guard var data = buffer.mData else { return }
+        var remaining = Int(buffer.mDataByteSize)
+        while remaining > 0 {
+            let count = Darwin.write(STDOUT_FILENO, data, remaining)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { throw Failure("Audio output closed") }
+            data = data.advanced(by: count)
+            remaining -= count
+        }
+    }
+}
+
+final class Capture {
+    private let selected: ProcessIdentity?
+    private let root: ProcessIdentity
+    private var tap = AudioObjectID(kAudioObjectUnknown)
+    private var device = AudioObjectID(kAudioObjectUnknown)
+    private var io: AudioDeviceIOProcID?
+    private var running = false
+    private var processIDs: [AudioObjectID] = []
+    private var signals: [DispatchSourceSignal] = []
+    private var refresh: DispatchSourceTimer?
+
+    init(selected: pid_t?, root: pid_t) throws {
+        self.selected = try selected.map(ProcessIdentity.init)
+        self.root = try ProcessIdentity(root)
+    }
+
+    func start() throws {
+        processIDs = try targets(selected, excluding: root)
+        guard !processIDs.isEmpty else {
+            throw Failure("No eligible audio process. Start playback and refresh the source list.")
+        }
+        let description = CATapDescription(stereoMixdownOfProcesses: processIDs)
+        description.name = "Desktop Call Audio"
+        description.isPrivate = true
+        description.muteBehavior = .unmuted
+        fputs("audio-capture: Opening audio tap\n", stderr)
+        try check(AudioHardwareCreateProcessTap(description, &tap), "Create audio tap")
+
+        var format = AudioStreamBasicDescription()
+        try property(tap, kAudioTapPropertyFormat, &format)
+        let writer = try PCMWriter(format: format) { [weak self] error in self?.finish(error) }
+        let config: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Desktop Call Audio",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceTapListKey: [[
+                kAudioSubTapUIDKey: description.uuid.uuidString,
+                kAudioSubTapDriftCompensationKey: true
+            ]]
+        ]
+        fputs("audio-capture: Opening audio device\n", stderr)
+        try check(AudioHardwareCreateAggregateDevice(config as CFDictionary, &device), "Create aggregate device")
+        try check(AudioDeviceCreateIOProcIDWithBlock(&io, device, nil) { _, input, _, _, _ in
+            writer.receive(input)
+        }, "Register audio callback")
+
+        signal(SIGPIPE, SIG_IGN)
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in self?.finish(nil) }
+            source.resume()
+            signals.append(source)
+        }
+        fputs("audio-capture: Starting capture\n", stderr)
+        try check(AudioDeviceStart(device, io), "Start audio capture")
+        running = true
+
+        // Electron and browsers can spawn new audio processes after a call has started.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(300), repeating: .milliseconds(300))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            do { try self.updateTargets() }
+            catch { self.finish(error) }
+        }
+        timer.resume()
+        refresh = timer
+    }
+
+    private func updateTargets() throws {
+        let updated = try targets(selected, excluding: root)
+        guard processIDs != updated else { return }
+        guard !updated.isEmpty else { throw Failure("Selected audio source stopped") }
+        var description: CATapDescription?
+        try property(tap, kAudioTapPropertyDescription, &description)
+        guard let description else { throw Failure("Cannot read tap description") }
+        description.processes = updated
+        var key = address(kAudioTapPropertyDescription)
+        var value = description
+        try withUnsafePointer(to: &value) { pointer in
+            try check(AudioObjectSetPropertyData(tap, &key, 0, nil, UInt32(MemoryLayout<CATapDescription>.size), pointer),
+                      "Update audio processes")
+        }
+        processIDs = updated
+    }
+
+    func stop() {
+        refresh?.cancel()
+        if running { AudioDeviceStop(device, io) }
+        if let io { AudioDeviceDestroyIOProcID(device, io) }
+        if device != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(device) }
+        if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+    }
+
+    private func finish(_ error: Error?) {
+        stop()
+        if let error { fail(error) }
+        exit(0)
+    }
+}
+
+func fail(_ error: Error) -> Never {
+    fputs("audio-capture: \(error)\n", stderr)
+    exit(1)
+}
+
+let args = CommandLine.arguments
+#if ROOMTONE_TEST
+let testPlayer = args.count == 5 ? pid_t(args[4]) ?? 0 : 0
+guard testPlayer > 1 else { fail(Failure("Expected a controlled virtual player PID")) }
+let captureArguments = 5
+#else
+let captureArguments = 4
+#endif
+do {
+    if args.count == 2, args[1] == "list" {
+        try listApps()
+    } else if args.count == captureArguments, args[1] == "capture", let root = pid_t(args[3]), root > 1 {
+        let selected = pid_t(args[2])
+        guard args[2] == "system" || (selected ?? 0) > 1 else { throw Failure("Invalid application ID") }
+        let capture = try Capture(selected: selected, root: root)
+        do { try capture.start() }
+        catch { capture.stop(); throw error }
+        withExtendedLifetime(capture) { dispatchMain() }
+    } else {
+        throw Failure("Usage: audio-capture list | capture <id|system> <callRootPid>")
+    }
+} catch { fail(error) }

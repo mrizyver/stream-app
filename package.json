@@ -1,0 +1,42 @@
+{
+  "name": "desktop-call",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.cjs",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "build": "vite build && node scripts/build.mjs",
+    "start": "electron .",
+    "start:remote": "node scripts/remote.mjs",
+    "test:remote": "npm run build && node tests/remote-call.mjs",
+    "rooms": "tsx services/rooms/main.ts",
+    "build:rooms": "esbuild services/rooms/main.ts --bundle --platform=node --format=cjs --target=node22 --outfile=.tools/rooms.cjs",
+    "dev": "node scripts/local.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --root . --exclude 'tests/*.spec.ts'",
+    "e2e": "npm run build && playwright test",
+    "package": "npm run build && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.27.7",
+    "livekit-client": "2.26.3",
+    "livekit-server-sdk": "2.21.0",
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "4.1.12"
+  },
+  "description": "Private desktop calls with independent audio controls"
+}
