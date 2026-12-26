@@ -63,9 +63,9 @@ jobs:
           ROOMTONE_EXPECT_AUDIO: ${{ matrix.audio }}
           ROOMTONE_BROWSER_TEST: '1'
           ROOMTONE_BROWSER: chrome
-          ROOMTONE_TEST_DISPLAY: ${{ inputs.surface == 'display' && '1' || '0' }}
+          ROOMTONE_TEST_DISPLAY: ${{ (inputs.surface || 'display') == 'display' && '1' || '0' }}
           ROOMTONE_SHARE_SENDER: guest
-          ROOMTONE_SHARE_SURFACE: ${{ inputs.surface || 'window' }}
+          ROOMTONE_SHARE_SURFACE: ${{ inputs.surface || 'display' }}
         run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
       - name: Verify that call audio is excluded
         if: matrix.audio == 'isolation'

@@ -1,4 +1,6 @@
 import {test, expect, chromium, _electron as electron, type Page, type ElectronApplication} from '@playwright/test'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 import {randomUUID} from 'node:crypto'
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
@@ -31,6 +33,7 @@ async function open(profile: string, name: string) {
     page.setDefaultTimeout(timeout)
     page.on('pageerror', error => console.error(name, error.message))
     page.on('console', message => {
+      if (message.text().startsWith('Captured surface')) console.log(message.text())
       if (message.type() === 'error') console.error(name, message.text().replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]'))
     })
     expect(await client.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
@@ -84,7 +87,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
-  if (display) args.push('--start-fullscreen')
+  if (display && !surface) args.push('--start-fullscreen')
   if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
   const browser = await chromium.launch({channel, headless: false, args})
   try {
@@ -106,6 +109,35 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         shell.openExternal = async url => { Object.assign(globalThis, {tabPage: url}) }
       })
     }
+    if (display && surface) {
+      // Inspect the captured track before WebRTC encoding, separately from the receiver.
+      await page.evaluate(() => {
+        const getDisplay = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices)
+        navigator.mediaDevices.getDisplayMedia = async options => {
+          const stream = await getDisplay(options)
+          const [track] = stream.getVideoTracks()
+          const {width, height, displaySurface} = track.getSettings()
+          console.log('Captured surface', displaySurface, width, height)
+          const video = document.createElement('video')
+          video.muted = true
+          video.srcObject = stream
+          void video.play()
+          const colors = new Set<string>()
+          const context = document.createElement('canvas').getContext('2d')!
+          const sample = () => {
+            if (video.videoWidth) {
+              context.drawImage(video, video.videoWidth / 2, video.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+              const rgb = [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).join(',')
+              if (colors.size < 8) colors.add(rgb)
+            }
+            if (track.readyState === 'live') video.requestVideoFrameCallback(sample)
+          }
+          video.requestVideoFrameCallback(sample)
+          Object.assign(window, {captureColors: colors})
+          return stream
+        }
+      })
+    }
     await micOn(page)
     if (surface) {
       const sources = await page.evaluate(() => window.desktop.screens())
@@ -123,7 +155,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (tabAudio && display) await sound.uncheck()
     // Prime the browser's audio session before opening the native loopback.
     await source.bringToFront()
-    if (!tabAudio) await button(source, 'Play test signal').click()
+    if (!tabAudio && !display) await button(source, 'Play test signal').click()
     await button(page, 'Start sharing').click()
     if (tabAudio && display) await button(page, 'Unmute stream sound').click()
     await expect(button(page, 'Mute stream sound')).toBeVisible({timeout})
@@ -135,6 +167,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       await button(companion, 'Share tab audio').click()
       await expect(companion.getByRole('status')).toHaveText('Tab audio is sharing', {timeout})
       console.log('Browser confirmed tab audio')
+    }
+    if (tabAudio || display) {
       await source.bringToFront()
       if (display && surface) {
         // Keep the receiver and presenter out of the shared desktop, even when
@@ -154,6 +188,22 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     }
     await expect(button(source, 'Playing')).toBeVisible()
     if (display && surface) {
+      const {stdout} = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+        Add-Type -AssemblyName System.Windows.Forms
+        $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        $image = [System.Drawing.Bitmap]::new(1,1)
+        $graphics = [System.Drawing.Graphics]::FromImage($image)
+        try {
+          for ($i=0; $i -lt 6; $i++) {
+            $graphics.CopyFromScreen([int]($screen.Width/2), [int]($screen.Height/2), 0, 0, $image.Size)
+            $pixel = $image.GetPixel(0,0)
+            Write-Output "$($pixel.R),$($pixel.G),$($pixel.B)"
+            Start-Sleep -Milliseconds 150
+          }
+        } finally { $graphics.Dispose(); $image.Dispose() }
+      `])
+      console.log('Windows desktop', stdout.trim().split(/\s+/))
+      console.log('Chrome tabs', source.context().pages().length)
       console.log('Desktop preview', await client.evaluate(async ({desktopCapturer}) => {
         const samples = []
         for (let frame = 0; frame < 5; frame++) {
@@ -171,6 +221,10 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (surface) console.log('Browser surface', await source.evaluate(() => ({
       fullscreen: !!document.fullscreenElement, width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
     })))
+    if (display && surface) {
+      console.log('Presenter samples', await page.evaluate(() =>
+        [...(window as unknown as {captureColors: Set<string>}).captureColors]))
+    }
     // The viewer acknowledges both decoded signals by opening its microphone.
     await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout: timeout + 10000}).toBe(true)
     if (surface && !tabAudio) expect(await readUrl(), 'System capture opened a browser companion').toBeUndefined()
