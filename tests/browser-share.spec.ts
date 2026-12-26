@@ -130,6 +130,12 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         shell.openExternal = async url => { Object.assign(globalThis, {tabPage: url}) }
       })
     }
+    if (evidence) {
+      // The first WebRTC connection can open a Windows network prompt. The
+      // disposable runner only needs loopback, so dismiss it before sharing.
+      const {execFileSync} = await import('node:child_process')
+      execFileSync('pwsh', ['-NoProfile', '-File', 'tests/windows-display.ps1', '-Dismiss'])
+    }
     await micOn(page)
     if (surface) {
       const sources = await page.evaluate(() => window.desktop.screens())
@@ -236,7 +242,12 @@ async function receive(page: Page, client?: ElectronApplication) {
       if (evidence) {
         ctx.drawImage(element, element.videoWidth * 0.85, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
         const [rightR, rightG, rightB] = ctx.getImageData(0, 0, 1, 1).data
-        if (rightB < 160 || rightG > 145 || rightR > 90) return [r,g,b,rightR,rightG,rightB].join(',')
+        // Compare channels so Windows dimming cannot turn a blue test window
+        // into a false failure. Still require both independent regions.
+        if (rightB < 90 || rightB < 1.8 * rightG || rightB < 3 * rightR) return [r,g,b,rightR,rightG,rightB].join(',')
+        if (g > 90 && g > 2 * r && g > 2 * b) return 'green'
+        if (r > 90 && b > 65 && r > 2 * g && b > 2 * g) return 'magenta'
+        return [r,g,b,rightR,rightG,rightB].join(',')
       }
       return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
     }, evidence)
@@ -287,11 +298,6 @@ async function receive(page: Page, client?: ElectronApplication) {
     if (result.status === 'rejected') throw result.reason
   }
   if (evidence) {
-    await client!.evaluate(({BrowserWindow}) => {
-      const viewer = BrowserWindow.getAllWindows()[0]
-      viewer.setContentProtection(true)
-      viewer.show()
-    })
     await button(page, 'Fullscreen').focus()
     await page.keyboard.press('Enter')
     await page.waitForFunction(() => document.fullscreenElement?.matches('figure[data-kind=share]'))

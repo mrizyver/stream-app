@@ -1,7 +1,13 @@
-param([switch]$Watch)
+param([switch]$Watch, [switch]$Dismiss)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'ARM64') {
     throw 'Only run this display test on the hosted Windows ARM64 VM.'
+}
+if ($Dismiss) {
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+    Start-Sleep -Milliseconds 500
+    return
 }
 if ($Watch) {
     Add-Type -AssemblyName System.Windows.Forms
