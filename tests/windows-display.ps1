@@ -31,6 +31,9 @@ public static class MonitorMode {
 }
 '@
 [MonitorMode]::SetMode()
+$shell = New-Object -ComObject Shell.Application
+$shell.MinimizeAll()
+Start-Sleep -Seconds 2
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
