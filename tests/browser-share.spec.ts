@@ -80,12 +80,20 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
   if (display) args.push('--start-fullscreen')
+  if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
   const browser = await chromium.launch({channel, headless: false, args})
   try {
     const context = await browser.newContext({viewport: display ? null : {width: 800, height: 450}})
     const source = await context.newPage()
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
+    if (display && surface) {
+      await source.evaluate(() => {
+        document.querySelector('button')!.addEventListener('click', () => {
+          void document.documentElement.requestFullscreen()
+        }, {once: true})
+      })
+    }
     console.log('Browser ready')
     if (tabAudio) {
       // Route the companion page into the isolated browser profile, never a user's session.
@@ -137,16 +145,21 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     await expect(button(source, 'Playing')).toBeVisible()
     if (display && surface) {
       console.log('Desktop preview', await client.evaluate(async ({desktopCapturer}) => {
-        const sources = await desktopCapturer.getSources({types: ['screen'], thumbnailSize: {width: 64, height: 48}})
-        return sources.map(({thumbnail}) => {
-          const {width, height} = thumbnail.getSize()
-          const offset = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4
-          return {width, height, center: [...thumbnail.toBitmap().subarray(offset, offset + 3)]}
-        })
+        const samples = []
+        for (let frame = 0; frame < 5; frame++) {
+          await new Promise(resolve => setTimeout(resolve, 300))
+          const sources = await desktopCapturer.getSources({types: ['screen'], thumbnailSize: {width: 64, height: 48}})
+          samples.push(sources.map(({thumbnail}) => {
+            const {width, height} = thumbnail.getSize()
+            const offset = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4
+            return {width, height, center: [...thumbnail.toBitmap().subarray(offset, offset + 3)]}
+          }))
+        }
+        return samples
       }))
     }
     if (surface) console.log('Browser surface', await source.evaluate(() => ({
-      width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
+      fullscreen: !!document.fullscreenElement, width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
     })))
     // The viewer acknowledges both decoded signals by opening its microphone.
     await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout}).toBe(true)
