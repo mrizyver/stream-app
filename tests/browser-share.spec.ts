@@ -15,6 +15,7 @@ const native = process.env.ROOMTONE_BROWSER_TEST === '1'
 const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
 const surface = process.env.ROOMTONE_SHARE_SURFACE
+const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
 const timeout = 45000
@@ -96,7 +97,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     const source = await context.newPage()
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
-    if (display && surface) {
+    if ((display && surface) || windowFullscreen) {
       await source.evaluate(() => {
         document.querySelector('button')!.addEventListener('click', () => {
           void document.documentElement.requestFullscreen()
@@ -156,7 +157,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (tabAudio && display) await sound.uncheck()
     // Prime the browser's audio session before opening the native loopback.
     await source.bringToFront()
-    if (!tabAudio && !display) await button(source, 'Play test signal').click()
+    if (!tabAudio && !display && !windowFullscreen) await button(source, 'Play test signal').click()
     await button(page, 'Start sharing').click()
     if (tabAudio && display) await button(page, 'Unmute stream sound').click()
     await expect(button(page, 'Mute stream sound')).toBeVisible({timeout})
@@ -169,7 +170,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       await expect(companion.getByRole('status')).toHaveText('Tab audio is sharing', {timeout})
       console.log('Browser confirmed tab audio')
     }
-    if (tabAudio || display) {
+    if (tabAudio || display || windowFullscreen) {
       await source.bringToFront()
       if (display && surface) {
         // Keep the receiver and presenter out of the shared desktop, even when
@@ -182,6 +183,9 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         await source.bringToFront()
       }
       await button(source, 'Play test signal').click()
+      if (windowFullscreen) {
+        await expect.poll(() => source.evaluate(() => !!document.fullscreenElement)).toBe(true)
+      }
     }
     await expect(button(source, 'Playing')).toBeVisible()
     if (display && surface) {
@@ -201,11 +205,32 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
           [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
           [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+          [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
+          [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint thread);
+          [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+          [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+          [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr handle, int index, System.Text.StringBuilder buffer, int bytes, out int needed);
+          public static string Desktop(IntPtr handle) {
+            var name = new System.Text.StringBuilder(256);
+            int bytes;
+            return GetUserObjectInformation(handle, 2, name, 512, out bytes) ? name.ToString() : "unavailable";
+          }
         }
 '@
         $probe = @(Get-Process chrome | Where-Object { $_.MainWindowTitle -like '${title}*' })
         if ($probe.Count -ne 1) { throw 'Expected one visible browser test window' }
         $window = $probe[0].MainWindowHandle
+        [uint32]$owner = 0
+        $browserThread = [TestWindow]::GetWindowThreadProcessId($window, [ref]$owner)
+        $input = [TestWindow]::OpenInputDesktop(0, $false, 1)
+        try {
+          $browserDesktop = [TestWindow]::Desktop([TestWindow]::GetThreadDesktop($browserThread))
+          $inputDesktop = [TestWindow]::Desktop($input)
+          Write-Output "Browser desktop: $browserDesktop, input desktop: $inputDesktop"
+        } finally { if ($input -ne [IntPtr]::Zero) { [void][TestWindow]::CloseDesktop($input) } }
+        $foreground = [TestWindow]::GetForegroundWindow()
+        [void][TestWindow]::GetWindowThreadProcessId($foreground, [ref]$owner)
+        Write-Output "Foreground process: $((Get-Process -Id $owner -ErrorAction SilentlyContinue).ProcessName)"
         Write-Output "Visible=$([TestWindow]::IsWindowVisible($window)) Foreground=$([TestWindow]::GetForegroundWindow() -eq $window)"
         if (![TestWindow]::SetWindowPos($window, [IntPtr](-1), 0, 0, 0, 0, 3)) { throw 'Cannot raise test window' }
         [void][TestWindow]::SetForegroundWindow($window)
