@@ -137,7 +137,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       if (display) expect(sources.some(item => item.id.startsWith('screen:'))).toBe(true)
     }
     await button(page, 'Share screen').click()
-    const radio = display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
+    const radio = evidence ? page.getByRole('radio', {name: 'Entire screen', exact: true}) :
+      display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
       page.getByRole('radio', {name: title})
     await expect(radio).toBeVisible({timeout})
     if (evidence) await shot(page, '01-picker')
@@ -230,10 +231,10 @@ async function receive(page: Page, client?: ElectronApplication) {
     const marker = await video.evaluate((element: HTMLVideoElement, evidence) => {
       if (!element.videoWidth) return ''
       const ctx = document.createElement('canvas').getContext('2d')!
-      ctx.drawImage(element, element.videoWidth * (evidence ? 0.25 : 0.5), element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+      ctx.drawImage(element, element.videoWidth * (evidence ? 0.15 : 0.5), element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
       if (evidence) {
-        ctx.drawImage(element, element.videoWidth * 0.75, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
+        ctx.drawImage(element, element.videoWidth * 0.85, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
         const [rightR, rightG, rightB] = ctx.getImageData(0, 0, 1, 1).data
         if (rightB < 160 || rightG > 145 || rightR > 90) return [r,g,b,rightR,rightG,rightB].join(',')
       }
@@ -265,6 +266,7 @@ async function receive(page: Page, client?: ElectronApplication) {
     .toBeGreaterThanOrEqual(3).finally(() => console.log('Receiver peaks', peaks))
     .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
   if (evidence) {
+    await page.evaluate(() => window.desktop.setFloatingPip(false))
     await page.waitForTimeout(3500)
     const png = await video.evaluate((element: HTMLVideoElement) => {
       const canvas = document.createElement('canvas')

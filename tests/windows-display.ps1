@@ -4,6 +4,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     throw 'Only run this display test on the hosted Windows ARM64 VM.'
 }
 if ($Watch) {
+    Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
     $root = [System.Windows.Automation.AutomationElement]::RootElement
@@ -13,7 +14,18 @@ if ($Watch) {
         [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel')
     $electron = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, 'Electron')
-    for ($i = 0; $i -lt 360; $i++) {
+    $seen = @{}
+    for ($i = 0; $i -lt 180; $i++) {
+        $windows = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($window in $windows) {
+            $app = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
+            if (!$app -or $window.Current.IsOffscreen) { continue }
+            $key = "$($app.Name) / $($window.Current.ClassName)"
+            if (!$seen[$key]) { Write-Host "Display window: $key"; $seen[$key] = $true }
+            if ($app.Name -eq 'StartMenuExperienceHost' -and $window.Current.Name -eq 'Start') {
+                [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+            }
+        }
         $prompt = $root.FindFirst('Children', $condition)
         if ($prompt -and $prompt.FindFirst('Descendants', $electron)) {
             $button = $prompt.FindFirst('Descendants', $cancel)
@@ -22,7 +34,7 @@ if ($Watch) {
                 Write-Host 'Cancelled the network access prompt'
             }
         }
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Seconds 1
     }
     return
 }
@@ -72,6 +84,8 @@ public static class MonitorMode {
 }
 '@
 [MonitorMode]::SetMode()
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
 $shell = New-Object -ComObject Shell.Application
 $shell.MinimizeAll()
 Start-Sleep -Seconds 2
