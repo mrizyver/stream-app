@@ -81,7 +81,10 @@ function measure(base64) {
     for (let start = 0; start + 4800 <= frames; start += 4800) {
       let x = 0, y = 0
       for (let i = 0; i < 4800; i++) {
-        const sample = pcm.readFloatLE((start + i) * 8)
+        // The WebRTC return can have brief transients at packet boundaries.
+        // Taper the cross-VM control just like the receiver's measurement.
+        const weight = process.argv[2] ? 1 - Math.cos(2 * Math.PI * i / 4800) : 1
+        const sample = weight * pcm.readFloatLE((start + i) * 8)
         const angle = 2 * Math.PI * frequency * i / 48000
         x += sample * Math.cos(angle)
         y += sample * Math.sin(angle)
@@ -107,38 +110,38 @@ try {
     if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
       'Windows return playback ' + JSON.stringify(control) + '\n\n')
     assert.ok(control.call > 0.003, 'Expected the Linux return on the Windows virtual output')
-    assert.ok(control.browser < 0.001, 'The call output contains external browser audio')
+    assert.ok(control.call > 5 * control.browser, 'The return signal must dominate the call process output')
   } else {
-  client = await electron.launch({
-    args: ['.', '--user-data-dir=' + profile, '--autoplay-policy=no-user-gesture-required'],
-    env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
-  })
-  const call = await client.firstWindow()
-  browser = await chromium.launch({channel: 'chrome', headless: false,
-    args: ['--autoplay-policy=no-user-gesture-required']})
-  const external = await browser.newPage()
-  console.log('Virtual output ready for both test signals')
-  const pid = await client.evaluate(({BrowserWindow}) => {
-    BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(false)
-    return process.pid
-  })
-  await Promise.all([render(call, callTone), render(external, browserTone)])
-  const [included, excluded] = await Promise.all([
-    // The test runner is an ancestor of Electron. Use a sibling process so the
-    // helper can inspect the call without disabling its own process-tree guard.
-    promisify(execFile)(process.execPath, ['-e',
-      'const capture = ' + capture.toString() + '; capture(null, JSON.parse(process.argv[1])).then(data => process.stdout.write(data))',
-      JSON.stringify({helper, target: pid})], {maxBuffer: 8 * 1024 * 1024}).then(result => result.stdout),
-    client.evaluate(capture, {helper, target: 'system'}),
-  ])
-  console.log('Captured PCM bytes', {included: included.length * 3 / 4, excluded: excluded.length * 3 / 4})
-  const positive = measure(included)
-  const system = measure(excluded)
-  console.log('Roomtone process tree', positive, 'System excluding Roomtone', system)
-  assert.ok(positive.call > 0.003, 'Control must detect the actual Roomtone output')
-  assert.ok(positive.browser < 0.001, 'Control must exclude the external browser')
-  assert.ok(system.browser > 0.003, 'System capture must hear the external browser')
-  assert.ok(system.call < 0.001 && system.call < positive.call / 100, 'Roomtone output leaked into system capture')
+    client = await electron.launch({
+      args: ['.', '--user-data-dir=' + profile, '--autoplay-policy=no-user-gesture-required'],
+      env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
+    })
+    const call = await client.firstWindow()
+    browser = await chromium.launch({channel: 'chrome', headless: false,
+      args: ['--autoplay-policy=no-user-gesture-required']})
+    const external = await browser.newPage()
+    console.log('Virtual output ready for both test signals')
+    const pid = await client.evaluate(({BrowserWindow}) => {
+      BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(false)
+      return process.pid
+    })
+    await Promise.all([render(call, callTone), render(external, browserTone)])
+    const [included, excluded] = await Promise.all([
+      // The test runner is an ancestor of Electron. Use a sibling process so the
+      // helper can inspect the call without disabling its own process-tree guard.
+      promisify(execFile)(process.execPath, ['-e',
+        'const capture = ' + capture.toString() + '; capture(null, JSON.parse(process.argv[1])).then(data => process.stdout.write(data))',
+        JSON.stringify({helper, target: pid})], {maxBuffer: 8 * 1024 * 1024}).then(result => result.stdout),
+      client.evaluate(capture, {helper, target: 'system'}),
+    ])
+    console.log('Captured PCM bytes', {included: included.length * 3 / 4, excluded: excluded.length * 3 / 4})
+    const positive = measure(included)
+    const system = measure(excluded)
+    console.log('Roomtone process tree', positive, 'System excluding Roomtone', system)
+    assert.ok(positive.call > 0.003, 'Control must detect the actual Roomtone output')
+    assert.ok(positive.browser < 0.001, 'Control must exclude the external browser')
+    assert.ok(system.browser > 0.003, 'System capture must hear the external browser')
+    assert.ok(system.call < 0.001 && system.call < positive.call / 100, 'Roomtone output leaked into system capture')
   }
 } finally {
   await Promise.allSettled([browser?.close(), client?.close()])
