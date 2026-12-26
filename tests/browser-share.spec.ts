@@ -14,7 +14,7 @@ const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
 const surface = process.env.ROOMTONE_SHARE_SURFACE
 const evidence = process.env.ROOMTONE_MONITOR_EVIDENCE === '1' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
-const shot = (page: Page, name: string) => page.screenshot({path: 'evidence/' + name + '.png', scale: 'css'})
+const shot = (page: Page, name: string) => page.screenshot({path: 'evidence/' + name + '.png', scale: 'css', timeout: 5000})
 const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
@@ -139,10 +139,10 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     const radio = display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
       page.getByRole('radio', {name: title})
     await expect(radio).toBeVisible({timeout})
+    if (evidence) await shot(page, '01-picker')
     await radio.check()
     if (evidence) {
       await page.mouse.move(0, 0)
-      await shot(page, '01-picker')
       await shot(page, '02-selected-display')
     }
     console.log('Selected capture source')
@@ -263,13 +263,24 @@ async function receive(page: Page) {
     .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
   if (evidence) {
     await page.waitForTimeout(3500)
-    await shot(page, '05-viewer')
-    await page.getByRole('button', {name: 'Fullscreen', exact: true}).click()
-    await shot(page, '06-viewer-fullscreen')
+    const png = await video.evaluate((element: HTMLVideoElement) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = element.videoWidth
+      canvas.height = element.videoHeight
+      canvas.getContext('2d')!.drawImage(element, 0, 0)
+      return canvas.toDataURL().split(',')[1]
+    })
+    if (png) await writeFile('evidence/05-received-frame.png', Buffer.from(png, 'base64'))
+    await shot(page, '06-viewer').catch(error => console.log('Viewer screenshot', error.message))
   }
   const results = await Promise.allSettled([videoCheck, audioCheck])
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
+  }
+  if (evidence) {
+    await video.hover()
+    await button(page, 'Fullscreen').click()
+    await shot(page, '07-viewer-fullscreen')
   }
   await micOn(page)
   await expect(video).toHaveCount(0)

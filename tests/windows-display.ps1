@@ -31,3 +31,21 @@ public static class MonitorMode {
 }
 '@
 [MonitorMode]::SetMode()
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$windows = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($window in $windows) {
+    $app = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
+    if (!$app -or $window.Current.IsOffscreen) { continue }
+    Write-Host "Visible app $($app.Name) / $($window.Current.ClassName) / $($window.Current.BoundingRectangle)"
+    if ($app.Name -notin 'CloudExperienceHost', 'ApplicationFrameHost', 'UserOOBEBroker', 'ShellExperienceHost', 'AccountsControlHost', 'CredentialUIBroker', 'WebViewHost', 'WindowsWelcomeExperience') { continue }
+    $buttons = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button)
+    foreach ($button in $window.FindAll('Descendants', $buttons)) {
+        if ($button.Current.Name -in 'Close', 'Cancel', 'Not now', 'Skip for now', 'Remind me later', 'Skip', 'No thanks', 'Continue', 'Next', 'Sign in', 'Back', 'Maybe later', 'Do this later') {
+            Write-Host "Button $($button.Current.Name) at $($button.Current.BoundingRectangle)"
+        }
+    }
+}
