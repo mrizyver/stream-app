@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        audio: [tab, system, isolation]
+        audio: [tab, system, isolation, fullscreen-window]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -60,12 +60,13 @@ jobs:
       - name: Capture browser with ${{ matrix.audio }} audio
         if: matrix.audio != 'isolation'
         env:
-          ROOMTONE_EXPECT_AUDIO: ${{ matrix.audio }}
+          ROOMTONE_EXPECT_AUDIO: ${{ matrix.audio == 'tab' && 'tab' || 'system' }}
+          ROOMTONE_FULLSCREEN_WINDOW: ${{ matrix.audio == 'fullscreen-window' && '1' || '0' }}
           ROOMTONE_BROWSER_TEST: '1'
           ROOMTONE_BROWSER: chrome
-          ROOMTONE_TEST_DISPLAY: ${{ inputs.surface == 'display' && '1' || '0' }}
+          ROOMTONE_TEST_DISPLAY: ${{ matrix.audio != 'fullscreen-window' && inputs.surface == 'display' && '1' || '0' }}
           ROOMTONE_SHARE_SENDER: guest
-          ROOMTONE_SHARE_SURFACE: ${{ inputs.surface || 'window' }}
+          ROOMTONE_SHARE_SURFACE: ${{ matrix.audio == 'fullscreen-window' && 'window' || inputs.surface || 'window' }}
         run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
       - name: Verify that call audio is excluded
         if: matrix.audio == 'isolation'

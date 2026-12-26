@@ -13,6 +13,7 @@ const native = process.env.ROOMTONE_BROWSER_TEST === '1'
 const testDisplay = process.env.ROOMTONE_TEST_DISPLAY === '1'
 const sender = process.env.ROOMTONE_SHARE_SENDER
 const surface = process.env.ROOMTONE_SHARE_SURFACE
+const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
 const timeout = 45000
@@ -92,7 +93,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     const source = await context.newPage()
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
-    if (display && surface) {
+    if ((display && surface) || windowFullscreen) {
       await source.evaluate(() => {
         document.querySelector('button')!.addEventListener('click', () => {
           void document.documentElement.requestFullscreen()
@@ -123,7 +124,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (tabAudio && display) await sound.uncheck()
     // Prime the browser's audio session before opening the native loopback.
     await source.bringToFront()
-    if (!tabAudio) await button(source, 'Play test signal').click()
+    if (!tabAudio && !windowFullscreen) await button(source, 'Play test signal').click()
     await button(page, 'Start sharing').click()
     if (tabAudio && display) await button(page, 'Unmute stream sound').click()
     await expect(button(page, 'Mute stream sound')).toBeVisible({timeout})
@@ -135,6 +136,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       await button(companion, 'Share tab audio').click()
       await expect(companion.getByRole('status')).toHaveText('Tab audio is sharing', {timeout})
       console.log('Browser confirmed tab audio')
+    }
+    if (tabAudio || windowFullscreen || (display && surface)) {
       await source.bringToFront()
       if (display && surface) {
         // Keep the receiver and presenter out of the shared desktop, even when
@@ -151,6 +154,9 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         await source.bringToFront()
       }
       await button(source, 'Play test signal').click()
+      if (windowFullscreen) {
+        await expect.poll(() => source.evaluate(() => !!document.fullscreenElement)).toBe(true)
+      }
     }
     await expect(button(source, 'Playing')).toBeVisible()
     if (display && surface) {
@@ -237,7 +243,7 @@ async function receive(page: Page) {
   await expect(button(page, 'Unmute microphones')).toBeVisible()
 }
 
-test('real browser window, screen sound and microphone reach the viewer', async () => {
+test('real browser video, stream sound and microphone reach the viewer', async () => {
   test.setTimeout(180000)
   test.skip(!native, 'Set ROOMTONE_BROWSER_TEST=1 to allow browser audio and native capture')
   if (surface && (sender !== 'guest' || !['window', 'display'].includes(surface) ||
