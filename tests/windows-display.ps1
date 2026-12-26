@@ -1,6 +1,42 @@
+param([switch]$Watch)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'ARM64') {
     throw 'Only run this display test on the hosted Windows ARM64 VM.'
+}
+if ($Watch) {
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    $root = [System.Windows.Automation.AutomationElement]::RootElement
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Windows Security')
+    $cancel = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel')
+    for ($i = 0; $i -lt 60; $i++) {
+        $prompt = $root.FindFirst('Children', $condition)
+        if ($prompt) {
+            $button = $prompt.FindFirst('Descendants', $cancel)
+            if ($button) {
+                $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Write-Host 'Cancelled the network access prompt'
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return
+}
+# The hosted image can leave the Windows welcome page covering the entire
+# display. Limit cleanup to the first-logon Web App Host on this throwaway VM.
+$session = (Get-Process -Id $PID).SessionId
+$setup = @(Get-CimInstance Win32_Process -Filter "Name='WWAHost.exe' AND SessionId=$session")
+foreach ($hostProcess in $setup) {
+    $parent = Get-Process -Id $hostProcess.ParentProcessId -ErrorAction SilentlyContinue
+    if ($parent.Name -eq 'UserOOBEBroker') {
+        Write-Host 'Closing the first-logon welcome page'
+        Stop-Process -Id $hostProcess.ProcessId
+    }
+}
+foreach ($app in Get-Process -Name SystemPropertiesPerformance, SystemPropertiesAdvanced -ErrorAction SilentlyContinue) {
+    if ($app.SessionId -eq $session) { [void]$app.CloseMainWindow() }
 }
 Add-Type -TypeDefinition @'
 using System;

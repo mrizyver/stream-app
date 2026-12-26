@@ -71,12 +71,23 @@ jobs:
           ROOMTONE_SHARE_SENDER: guest
           ROOMTONE_SHARE_SURFACE: display
           ROOMTONE_MONITOR_EVIDENCE: '1'
-        run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
+        shell: pwsh
+        run: |
+          $watch = Start-Job -FilePath ./tests/windows-display.ps1 -ArgumentList $true
+          try {
+            npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
+            $result = $LASTEXITCODE
+          } finally {
+            Stop-Job $watch
+            Receive-Job $watch
+            Remove-Job $watch
+          }
+          exit $result
       - name: Save the captured Windows 11 flow
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: roomtone-monitor3
+          name: roomtone-monitor4
           path: evidence/*.png
           retention-days: 3
           if-no-files-found: warn

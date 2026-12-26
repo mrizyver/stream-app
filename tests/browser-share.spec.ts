@@ -218,7 +218,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   }
 }
 
-async function receive(page: Page) {
+async function receive(page: Page, client?: ElectronApplication) {
   const video = share(page)
   await expect(video).toBeVisible({timeout: 75000})
   const markers = new Set<string>()
@@ -271,16 +271,24 @@ async function receive(page: Page) {
       return canvas.toDataURL().split(',')[1]
     })
     if (png) await writeFile('evidence/05-received-frame.png', Buffer.from(png, 'base64'))
-    await shot(page, '06-viewer').catch(error => console.log('Viewer screenshot', error.message))
+    const viewer = await client!.evaluate(async ({BrowserWindow}) => {
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage()
+      return image.toPNG().toString('base64')
+    })
+    await writeFile('evidence/06-viewer.png', Buffer.from(viewer, 'base64'))
   }
   const results = await Promise.allSettled([videoCheck, audioCheck])
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
   }
   if (evidence) {
-    await video.hover()
-    await button(page, 'Fullscreen').click()
-    await shot(page, '07-viewer-fullscreen')
+    await button(page, 'Fullscreen').evaluate((element: HTMLButtonElement) => element.click())
+    await expect(button(page, 'Exit fullscreen')).toBeAttached()
+    const viewer = await client!.evaluate(async ({BrowserWindow}) => {
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage()
+      return image.toPNG().toString('base64')
+    })
+    await writeFile('evidence/07-viewer-fullscreen.png', Buffer.from(viewer, 'base64'))
   }
   await micOn(page)
   await expect(video).toHaveCount(0)
@@ -335,7 +343,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
         win.webContents.setBackgroundThrottling(false)
         win.hide()
       })
-      await Promise.all([host && receive(host.page), guest && present(guest, true)])
+      await Promise.all([host && receive(host.page, host.client), guest && present(guest, true)])
     }
     if (role === 'guest') await expect(button(guest!.page, 'Join room')).toBeVisible({timeout})
   } catch (error) {
