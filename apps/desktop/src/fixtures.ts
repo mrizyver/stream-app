@@ -39,7 +39,7 @@ export function measureMovie(call: Call) {
   return {flashes, pulses, stop}
 }
 
-export function probe(call: Call) {
+export function probe(call: Call, tapered = false) {
   return [...call.incoming.values()].flatMap(({source, playback}) => {
     if (!playback) return []
     const {meter, element} = playback
@@ -50,8 +50,11 @@ export function probe(call: Call) {
       let x = 0, y = 0
       data.forEach((value, i) => {
         const angle = 2 * Math.PI * hz * i / meter.context.sampleRate
-        x += value * Math.cos(angle)
-        y += value * Math.sin(angle)
+        // A Hann window limits spill from the 880 Hz reference into the
+        // 1100 Hz return measurement when the meter spans partial periods.
+        const weight = tapered ? 1 - Math.cos(2 * Math.PI * i / data.length) : 1
+        x += weight * value * Math.cos(angle)
+        y += weight * value * Math.sin(angle)
       })
       return 2 * Math.hypot(x, y) / data.length
     })

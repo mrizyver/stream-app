@@ -26,7 +26,8 @@ const micOn = (page: Page) => page.getByRole('button', {name: /^(Turn microphone
 async function open(profile: string, name: string) {
   const title = 'RoomtoneProbe' + randomUUID().replaceAll('-', '')
   const client = await electron.launch({
-    args: ['.', '--user-data-dir=' + profile, '--mute-audio',
+    args: ['.', '--user-data-dir=' + profile,
+      ...(crossVM && role === 'host' ? [] : ['--mute-audio']),
       ...(surface ? [] : ['--use-fake-device-for-media-stream'])],
     env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_TEST_WINDOW: title,
       ROOMTONE_SERVER: role ? remote.roomServer : 'http://127.0.0.1:9787'},
@@ -237,6 +238,9 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       await expect.poll(() => page.evaluate(() => window.probe().some(row =>
         row.label === 'Call return' && row.playing && row.tones[3] > 0.06)), {timeout}).toBe(true)
       const {execFileSync} = await import('node:child_process')
+      execFileSync(process.execPath, ['tests/windows-loopback.mjs', 'verify-output'], {
+        env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit', timeout: 15000,
+      })
       const pid = await client.evaluate(({BrowserWindow}) => {
         BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(false)
         return process.pid
@@ -323,7 +327,7 @@ async function receive(page: Page, client?: ElectronApplication) {
     const leakage = await page.evaluate(async () => {
       let peak = 0
       for (let n = 0; n < 80; n++) {
-        const stream = window.probe().find(row => row.label === 'Stream sound')
+        const stream = window.probe(true).find(row => row.label === 'Stream sound')
         if (!stream || stream.tones[2] < 0.003) throw Error('Lost the system audio reference')
         peak = Math.max(peak, stream.tones[3])
         await new Promise(resolve => setTimeout(resolve, 100))

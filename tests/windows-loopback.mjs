@@ -26,6 +26,7 @@ execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', Str
 `], {stdio: 'inherit'})
 
 const helper = resolve('native/windows/audio-capture.exe')
+if (process.argv[2] === 'verify-output') process.exit(0)
 const profile = await mkdtemp(join(tmpdir(), 'roomtone-loopback-'))
 const browserTone = 880
 const callTone = process.argv[2] ? 1100 : 440

@@ -12,9 +12,12 @@ Roomtone lets two to five people talk, share a screen and listen to a movie toge
 
 1. Select **Share screen** and choose a window or display. On macOS and Windows, **Share sound** starts checked and remembers your last choice. Clear it to start muted and choose sound later.
 2. Select **Start sharing**. Use the speaker icon next to **Stop sharing** to mute or unmute the stream independently of your microphone. Each viewer can hover over the stream and open **⋯** to adjust their own volume.
-3. On Windows 11, select the player window, start sharing, then enter fullscreen in the player. If the entire display appears blank, stop sharing and select the player window. With the native helper, **Share sound** sends system audio from other apps and excludes Roomtone. This includes notifications and other players even when you share a single window. On Windows 10, or if the helper is missing, choose **Share tab audio** in Chrome or Edge. Select the playing tab, enable its audio and keep the page open. Unmuting opens a fresh browser prompt. Press **F11** in the browser before using the player’s fullscreen button.
+3. On Windows 11, choose **Entire screen** to show the whole monitor, including the taskbar and any windows you switch to. Leave **Share sound** checked and select **Start sharing**. With the native helper, Roomtone shares system audio from other apps and excludes the call. Notifications and other players can still be heard, even when you share one window. To show only the player, choose its window instead. If the display looks blank, stop sharing, check the monitor preview and select it again.
+   - On Windows 10, or if the native helper is missing, choose **Share tab audio** in Chrome or Edge. Select the playing tab, enable its audio and keep the page open. Unmuting opens a fresh browser prompt. Press **F11** in the browser before using the player’s fullscreen button.
 4. On macOS, Roomtone shares system audio while excluding the call. If prompted, allow **Screen & System Audio Recording** for Roomtone or Electron and reopen the app. Linux presenters can share video.
 5. **Stop sharing** ends the video and stream audio. The rings around the microphone and stream buttons respond to the sound you're sending.
+
+On the viewer’s computer, hover over the shared screen and select **Fullscreen**. Press **Escape** to return to the call. If the connection drops, keep the call open while Roomtone reconnects. If the room shows **connected** but video or audio is still missing, try another network. Roomtone uses a direct connection between participants.
 
 ## Remote play and pause
 

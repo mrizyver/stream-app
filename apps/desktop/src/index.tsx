@@ -241,7 +241,7 @@ function App() {
   useEffect(() => {
     if (call && desktop.testMode) {
       import('./fixtures').then(({probe, measureMovie}) => {
-        Object.assign(window, {probe: () => probe(call), testInvite: link,
+        Object.assign(window, {probe: (tapered?: boolean) => probe(call, tapered), testInvite: link,
           measureMovie: () => measureMovie(call), reconnect: () => call.reconnect(),
           testBandwidth: (...args: Parameters<Call['testBandwidth']>) => call.testBandwidth(...args),
           testBandwidthState: (...args: Parameters<Call['testBandwidthState']>) => call.testBandwidthState(...args),

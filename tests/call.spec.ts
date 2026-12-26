@@ -9,7 +9,7 @@ import {once} from 'node:events'
 type Reading = {label: string; rms: number; tones: number[]; sink: string; playing: boolean}
 declare global {
   interface Window {
-    probe: () => Reading[]
+    probe: (tapered?: boolean) => Reading[]
     testInvite: string
     reconnect: () => Promise<void>
     measureMovie: () => {flashes: number[]; pulses: number[]; stop: () => void}
