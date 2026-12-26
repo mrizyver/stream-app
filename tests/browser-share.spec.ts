@@ -277,8 +277,11 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       await page.waitForTimeout(1500)
       await micOn(page)
     }
-    // The viewer acknowledges both decoded signals by opening its microphone.
-    await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout: timeout + 10000}).toBe(true)
+    // The viewer acknowledges the checks by muting the existing return track
+    // or, in the single-machine test, by opening its microphone.
+    await expect.poll(() => page.evaluate(cross => window.probe().some(row =>
+      cross ? row.label === 'Call return' && row.rms < 0.0001 : row.tones[0] > 0.05), crossVM),
+      {timeout: timeout + 10000}).toBe(true)
     if (surface && !tabAudio) expect(await readUrl(), 'System capture opened a browser companion').toBeUndefined()
     await button(page, 'Stop sharing').click()
     await expect(share(page)).toHaveCount(0)
@@ -411,7 +414,10 @@ async function receive(page: Page, client?: ElectronApplication) {
     await expect(button(page, 'Fullscreen')).toBeAttached({timeout: 8000})
     console.log('Viewer exited fullscreen')
   }
-  await micOn(page)
+  if (crossVM) {
+    await button(page, 'Mute microphones').click()
+    await expect(button(page, 'Unmute microphones')).toBeVisible()
+  } else await micOn(page)
   await expect(video).toHaveCount(0)
   // Wait for the presenter to stop the share and mute its mic before handing
   // over the call or closing the room. A removed video alone is too early.
@@ -419,7 +425,7 @@ async function receive(page: Page, client?: ElectronApplication) {
     const rows = window.probe()
     return rows.length === 1 && rows[0].label !== 'Stream sound' && rows[0].rms < 0.0001
   }), {timeout, message: 'Expected the stream to be gone and the presenter microphone muted'}).toBe(true)
-  await button(page, 'Mute microphones').click()
+  if (!crossVM) await button(page, 'Mute microphones').click()
   await expect(button(page, 'Unmute microphones')).toBeVisible()
 }
 
