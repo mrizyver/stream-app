@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Call} from './session'
-import {parseInvite, type Device, type JoinReply, type RoomReply} from './contracts'
+import {parseInvite, supportsStreamAudio, type Device, type JoinReply, type RoomReply} from './contracts'
 import {DevicePreview, type PreviewInputs} from './preview'
 import {defaultDevice, deviceName, deviceChoices, selectedInput} from './devices'
 import {describeError, ErrorBar, type Problem} from './errors'
@@ -170,8 +170,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
           meter={streamSound.muted ? undefined : streamSound.audio?.meter}
           label={streamSound.muted ? 'Unmute stream sound' : 'Mute stream sound'}
           tip={streamSound.muted ? 'Unmute stream' : 'Mute stream'}
-          aria-pressed={!streamSound.muted} disabled={busy || !streamSound.publication ||
-            (desktop.platform !== 'darwin' && !desktop.tabAudio && !desktop.testMode)}
+          aria-pressed={!streamSound.muted} disabled={busy || !streamSound.publication || !supportsStreamAudio(desktop)}
           onClick={() => run(() => call.mute(streamSound.source.id))}/>}
         {share && <PipControl key={share.source.id} call={call} lastSpeaker={speakers.last} media={media} setMedia={setMedia}/>}
         <IconButton icon={DoorOpen} label="Leave" className="leave" aria-haspopup="dialog"

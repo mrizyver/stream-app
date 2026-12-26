@@ -27,6 +27,16 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+it('keeps Windows 10 on tab audio and requires a recognized Windows 11 build for loopback', async () => {
+  const {supportsWindowsLoopback} = await loadAccess('win32')
+  for (const kernel of ['10.0.19045', '10.0.20348', '10.0.21999', '10.0', 'unknown', '10.0.22000x']) {
+    expect(supportsWindowsLoopback(kernel)).toBe(false)
+  }
+  for (const kernel of ['10.0.22000', '10.0.22631', '10.0.26200']) {
+    expect(supportsWindowsLoopback(kernel)).toBe(true)
+  }
+})
+
 it('requests only the selected macOS input and prompts only on first use', async () => {
   const {requestAccess} = await loadAccess('darwin')
   getMediaAccessStatus.mockReturnValueOnce('not-determined').mockReturnValue('granted')

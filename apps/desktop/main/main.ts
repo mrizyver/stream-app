@@ -1,12 +1,13 @@
 import {app,BrowserWindow,clipboard,ipcMain,session,protocol,net,shell} from 'electron'
 import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
-import {freemem} from 'node:os'
+import {freemem,release as kernelRelease} from 'node:os'
+import {existsSync} from 'node:fs'
 import {join,resolve,sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {version as sourceVersion} from '../../../package.json'
 import {parseInvite} from '../src/contracts'
-import {captureError,getScreens,openSettings,requestAccess} from './access'
+import {captureError,getScreens,openSettings,requestAccess,supportsWindowsLoopback} from './access'
 import {floatingPip} from './pip'
 import {startTabAudio} from './tab-audio'
 import {createDiagnostics,logStartup} from './diagnostics'
@@ -36,7 +37,9 @@ const platform={darwin:'macos',win32:'windows',linux:'linux'}[process.platform a
 const helper=join(app.isPackaged?process.resourcesPath:root,'native',platform,'audio-capture'+(process.platform==='win32'?'.exe':''))
 const active=new Map<string,()=>void>()
 const endpointTest=!!testWindow && platform==='windows' && process.env.ROOMTONE_TEST_ENDPOINT==='1'
-const tabSound=platform==='windows' && !endpointTest && (!testMode || !!testWindow)
+const windowsSound=platform==='windows' && (!testMode || !!testWindow) && !endpointTest
+const processLoopback=windowsSound && supportsWindowsLoopback(kernelRelease()) && existsSync(helper)
+const tabSound=windowsSound && !processLoopback
 const testDisplay=!!testWindow && process.env.ROOMTONE_TEST_DISPLAY==='1'
 let win:BrowserWindow
 let pip:ReturnType<typeof floatingPip> | undefined
@@ -44,7 +47,7 @@ let invite=''
 let source:Electron.DesktopCapturerSource|undefined
 let choices:Electron.DesktopCapturerSource[]=[]
 let screenRequest=0
-let testWindowSelected=false
+let streamCapture:string|undefined
 let screenGranted=false
 let diagnostics:ReturnType<typeof createDiagnostics>
 function logLoad(){
@@ -67,10 +70,14 @@ app.on('open-url',(event,url)=>{event.preventDefault();receive([url])})
 if(!testMode&&!app.requestSingleInstanceLock())app.exit()
 app.on('second-instance',(_,args)=>receive(args))
 receive(process.argv)
+function forgetCapture(id:string){
+  active.delete(id)
+  if(streamCapture===id)streamCapture=undefined
+}
 function stop(id:string){
   const close=active.get(id)
   if(!close)return
-  active.delete(id)
+  forgetCapture(id)
   close()
   diagnostics.log('capture','stopped')
 }
@@ -81,7 +88,7 @@ function cancelScreen(){
 }
 function endScreen(){
   screenGranted=false
-  testWindowSelected=false
+  if(streamCapture)stop(streamCapture)
 }
 function release(){
   endScreen()
@@ -113,11 +120,14 @@ function copyInvite(link:string){
   clipboard.writeText(link)
 }
 async function startCapture(id:string,target:string){
-  if(target==='system' && (testMode ? !testWindowSelected : platform==='linux' || (tabSound && !screenGranted))) {
+  const canShareSound=testMode ? !!testWindow && screenGranted :
+    platform==='macos' || (platform==='windows' && screenGranted)
+  if(target==='system' && !canShareSound) {
     throw Error('Stream sound is unavailable on this computer.')
   }
   if(typeof id!=='string'||typeof target!=='string'||!/^[a-z0-9-]{1,48}$/.test(id)||
      (target!=='system' && !/^[0-9]{1,20}$/.test(target))||active.has(id)) throw Error('Invalid capture request')
+  if(target==='system' && streamCapture) throw Error('Stream sound is already active.')
   if(target==='system' && tabSound){
     diagnostics.log('capture','waiting for browser tab')
     let received=false
@@ -129,15 +139,17 @@ async function startCapture(id:string,target:string){
       if(active.get(id)===close&&!win.isDestroyed())win.webContents.send('samples',id,bytes)
     },message=>{
       if(active.get(id)!==close)return
-      active.delete(id)
+      forgetCapture(id)
       diagnostics.log('capture failed',message)
       if(!win.isDestroyed())win.webContents.send('failure',id,message)
     },url=>shell.openExternal(url),event=>diagnostics.log('capture',event))
     active.set(id,close)
+    streamCapture=id
     return
   }
   const executable=endpointTest ? join(root,'.tools','test-capture.exe') : helper
-  diagnostics.log('capture',target==='system'?'system audio':'application audio')
+  const systemSource=processLoopback ? 'Windows process loopback excluding Roomtone' : 'system audio'
+  diagnostics.log('capture',target==='system' ? systemSource : 'application audio')
   const child=spawn(executable,['capture',target,String(process.pid)],{stdio:[process.platform==='win32'?'pipe':'ignore','pipe','pipe'],windowsHide:true})
   const close=()=>{
     if(process.platform==='win32')child.stdin?.end()
@@ -146,6 +158,7 @@ async function startCapture(id:string,target:string){
     child.once('exit',()=>clearTimeout(timer))
   }
   active.set(id,close)
+  if(target==='system')streamCapture=id
   let detail=''
   child.stderr?.on('data',data=>{detail=(detail+data.toString()).slice(-400)})
   child.stdout?.on('data',(data:Buffer)=>{
@@ -154,7 +167,7 @@ async function startCapture(id:string,target:string){
   child.once('error',error=>{detail=error.message})
   child.once('close',()=>{
     if(active.get(id)!==close)return
-    active.delete(id)
+    forgetCapture(id)
     const message=captureError(detail.trim())
     diagnostics.log('capture failed',message)
     if(!win.isDestroyed())win.webContents.send('failure',id,message)
@@ -230,7 +243,6 @@ app.whenReady().then(async()=>{
     if(!selected)return cb(null)
     screenGranted=true
     diagnostics.log('share',selected.id.startsWith('screen:')?'display':'window')
-    testWindowSelected=!!testWindow
     cb({video:selected})
   })
   handle('copy-invite',copyInvite)

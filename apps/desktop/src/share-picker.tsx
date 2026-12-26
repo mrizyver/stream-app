@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react'
 import {Check, RefreshCw, X} from 'lucide-react'
-import type {Screen} from './contracts'
+import {supportsStreamAudio, type Screen} from './contracts'
 import {IconButton} from './controls'
 import type {Problem} from './errors'
 import {availableChoice} from './preferences'
@@ -20,7 +20,7 @@ export function SharePicker({call, onClose, report}: {
   const [starting, setStarting] = useState(false)
   const [allowPlayback, setAllowPlayback] = useState(true)
   const {preferences} = call
-  const supportsSound = window.desktop.platform === 'darwin' || window.desktop.tabAudio || window.desktop.testMode
+  const supportsSound = supportsStreamAudio(window.desktop)
   const [shareSound, setShareSound] = useState(supportsSound && preferences.shareSound)
   const selected = screens.find(screen => screen.id === screenId)
 
@@ -97,6 +97,8 @@ export function SharePicker({call, onClose, report}: {
             onChange={event => setShareSound(event.target.checked)}/>
           <span>Share sound
             {window.desktop.tabAudio && <small>Choose the playing tab in Chrome or Edge after sharing starts.</small>}
+            {window.desktop.platform === 'win32' && !window.desktop.tabAudio &&
+              <small>Shares all system sound except this call.</small>}
             {!supportsSound && <small>Unavailable on this computer</small>}
           </span>
         </label>

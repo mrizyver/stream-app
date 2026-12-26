@@ -47,6 +47,10 @@ beforeAll(async () => {
     ipcRenderer: ipc, contextBridge: {exposeInMainWorld: (_: string, api: Bridge) => { bridge = api }},
   }))
   vi.doMock('node:child_process', () => ({spawn, execFile}))
+  if (process.platform === 'win32') {
+    vi.doMock('node:os', async importOriginal => ({...await importOriginal<typeof import('node:os')>(), release: () => '10.0.22631'}))
+    vi.doMock('node:fs', async importOriginal => ({...await importOriginal<typeof import('node:fs')>(), existsSync: () => true}))
+  }
   vi.doMock('./diagnostics', () => ({logStartup: vi.fn(), createDiagnostics: () => ({log: vi.fn(), copy: vi.fn(), exportFile: vi.fn()})}))
   await import('./main')
   await import('./preload')
@@ -212,18 +216,29 @@ it('serves a selected screen once and rejects audio and untrusted frames', async
   expect(respond.mock.calls).toEqual([[null], [null], [null], [{video: screen}], [null]])
 })
 
-it('uses the verified macOS system tap with the main process as the exclusion root', async () => {
+it('uses the native system tap with the main process as the exclusion root', async () => {
   const child = Object.assign(new EventEmitter(), {kill: vi.fn(), stdin: {end: vi.fn()}})
   spawn.mockReturnValue(child)
   if (process.platform !== 'darwin') {
     await expect(bridge.startCapture('stream', 'system')).rejects.toThrow('unavailable')
     expect(spawn).not.toHaveBeenCalled()
-    return
+    if (process.platform !== 'win32') return
+    getSources.mockResolvedValue([screen])
+    await bridge.screens()
+    await bridge.selectScreen(screen.id)
+    const display = permissions.setDisplayMediaRequestHandler.mock.calls[0][0]!
+    display({frame: frame as Electron.WebFrameMain, securityOrigin: origin + '/',
+      videoRequested: true, audioRequested: false, userGesture: true}, vi.fn())
   }
   await bridge.startCapture('stream', 'system')
-  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/audio-capture$/),
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/audio-capture(\.exe)?$/),
     ['capture', 'system', String(process.pid)], expect.any(Object))
-  await bridge.stopCapture('stream')
+  await expect(bridge.startCapture('another', 'system')).rejects.toThrow('already active')
+  await bridge.endScreen()
+  if (process.platform === 'win32') {
+    expect(child.stdin.end).toHaveBeenCalledOnce()
+    await expect(bridge.startCapture('stream', 'system')).rejects.toThrow('unavailable')
+  }
   child.emit('exit')
 })
 

@@ -75,7 +75,12 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const tabAudio = await page.evaluate(() => window.desktop.tabAudio)
   console.log('Presenter', process.platform, display ? 'display' : 'window',
     tabAudio ? 'browser tab audio' : endpoint ? 'test endpoint loopback' : 'native system capture')
-  if (surface) expect(tabAudio, 'Expected Windows browser tab audio').toBe(true)
+  if (surface) {
+    const expected = process.env.ROOMTONE_EXPECT_AUDIO ?? 'tab'
+    expect(['tab', 'system']).toContain(expected)
+    expect(tabAudio, 'Unexpected Windows capture path').toBe(expected === 'tab')
+    expect(endpoint).toBe(false)
+  }
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
@@ -95,8 +100,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       })
     }
     console.log('Browser ready')
-    if (tabAudio) {
-      // Route the companion page into the isolated browser profile, never a user's session.
+    if (tabAudio || surface) {
+      // Keep any companion page inside the isolated test profile.
       await client.evaluate(({shell}) => {
         shell.openExternal = async url => { Object.assign(globalThis, {tabPage: url}) }
       })
@@ -122,8 +127,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     await button(page, 'Start sharing').click()
     if (tabAudio && display) await button(page, 'Unmute stream sound').click()
     await expect(button(page, 'Mute stream sound')).toBeVisible({timeout})
+    const readUrl = () => client.evaluate(() => (globalThis as {tabPage?: string}).tabPage)
     if (tabAudio) {
-      const readUrl = () => client.evaluate(() => (globalThis as {tabPage?: string}).tabPage)
       await expect.poll(async () => !!await readUrl(), {timeout}).toBe(true)
       const companion = await source.context().newPage()
       await companion.goto((await readUrl())!)
@@ -168,6 +173,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     })))
     // The viewer acknowledges both decoded signals by opening its microphone.
     await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout: timeout + 10000}).toBe(true)
+    if (surface && !tabAudio) expect(await readUrl(), 'System capture opened a browser companion').toBeUndefined()
     await button(page, 'Stop sharing').click()
     await expect(share(page)).toHaveCount(0)
     await button(page, 'Mute microphones').click()

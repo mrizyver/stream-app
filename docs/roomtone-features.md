@@ -12,7 +12,7 @@ Roomtone lets two to five people talk, share a screen and listen to a movie toge
 
 1. Select **Share screen** and choose a window or display. On macOS and Windows, **Share sound** starts checked and remembers your last choice. Clear it to start muted and choose sound later.
 2. Select **Start sharing**. Use the speaker icon next to **Stop sharing** to mute or unmute the stream independently of your microphone. Each viewer can hover over the stream and open **⋯** to adjust their own volume.
-3. On Windows, select **Share tab audio** in the browser page that opens. Choose the tab playing your video, enable tab audio and keep the page open. Use the same Chrome or Edge profile as the player. Roomtone sends only that tab's audio for either video layout. Unmuting opens a fresh browser prompt. To fill the Windows display, press **F11** in the player’s browser window first, then use the player’s fullscreen button.
+3. On Windows 11 with the native helper, **Share sound** sends system audio from other apps and excludes Roomtone. This includes notifications and other players even when you share a single window. On Windows 10, or if the helper is missing, choose **Share tab audio** in Chrome or Edge. Select the playing tab, enable its audio and keep the page open. Unmuting opens a fresh browser prompt. Press **F11** in the browser before using the player’s fullscreen button.
 4. On macOS, Roomtone shares system audio while excluding the call. If prompted, allow **Screen & System Audio Recording** for Roomtone or Electron and reopen the app. Linux presenters can share video.
 5. **Stop sharing** ends the video and stream audio. The rings around the microphone and stream buttons respond to the sound you're sending.
 

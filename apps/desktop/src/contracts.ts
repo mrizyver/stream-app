@@ -49,6 +49,9 @@ export interface Bridge {
   inviteOrigin:string
 }
 declare global { interface Window { desktop:Bridge; pip:PipBridge } }
+export function supportsStreamAudio(desktop:Bridge) {
+  return desktop.platform==='darwin' || desktop.platform==='win32' || desktop.testMode
+}
 export function parseInvite(raw:string, origin?:string):string {
   const value = raw.trim()
   const prefix = origin && origin.startsWith('https://') ? origin + '/join#' : ''

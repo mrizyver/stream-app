@@ -5,6 +5,12 @@ type Access = Input | 'audio' | 'screen'
 const mac = process.platform === 'darwin'
 const windows = process.platform === 'win32'
 
+export function supportsWindowsLoopback(kernel: string) {
+  // Windows 10 and 11 both report 10.0. Keep the Windows 10 tab workflow.
+  const build = /^10\.0\.(\d+)$/.exec(kernel)
+  return !!build && Number(build[1]) >= 22000
+}
+
 function accessHint(kind: Access) {
   const name = app.isPackaged ? app.name : 'Electron.app'
   const pane = kind === 'screen' || kind === 'audio' ? 'Screen & System Audio Recording'

@@ -168,6 +168,20 @@ public:
 };
 
 ComPtr<IAudioClient> activate(DWORD pid, bool system) {
+#ifdef ROOMTONE_TEST_ENDPOINT
+    // Older Windows builds lack process loopback. This separate test binary
+    // requires muted clients because endpoint capture includes every process.
+    if (!system) throw "Expected system capture";
+    ComPtr<IMMDeviceEnumerator> devices;
+    check(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&devices)),
+          "Create device enumerator");
+    ComPtr<IMMDevice> output;
+    check(devices->GetDefaultAudioEndpoint(eRender, eConsole, &output), "Open default output");
+    ComPtr<IAudioClient> client;
+    check(output->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                           reinterpret_cast<void**>(client.GetAddressOf())), "Open output loopback");
+    return client;
+#else
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
     params.ProcessLoopbackParams.TargetProcessId = pid;
@@ -187,6 +201,7 @@ ComPtr<IAudioClient> activate(DWORD pid, bool system) {
         throw "Audio activation failed";
     check(callback->result, "Open process audio");
     return callback->client;
+#endif
 }
 
 bool inputOpen() {
