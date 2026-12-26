@@ -21,7 +21,8 @@ const micOn = (page: Page) => page.getByRole('button', {name: /^(Turn microphone
 async function open(profile: string, name: string) {
   const title = 'RoomtoneProbe' + randomUUID().replaceAll('-', '')
   const client = await electron.launch({
-    args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream'],
+    args: ['.', '--user-data-dir=' + profile, '--mute-audio',
+      ...(surface ? [] : ['--use-fake-device-for-media-stream'])],
     env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_TEST_WINDOW: title,
       ROOMTONE_SERVER: role ? remote.roomServer : 'http://127.0.0.1:9787'},
   })
@@ -118,14 +119,32 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       console.log('Browser confirmed tab audio')
       await source.bringToFront()
       if (display && surface) {
+        // Keep the receiver and presenter out of the shared desktop, even when
+        // Windows refuses to raise a browser started by a background process.
+        await client.evaluate(({BrowserWindow}) => {
+          const win = BrowserWindow.getAllWindows()[0]
+          win.webContents.setBackgroundThrottling(false)
+          win.hide()
+        })
         const session = await source.context().newCDPSession(source)
         const {windowId} = await session.send('Browser.getWindowForTarget')
+        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
         await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
         await source.bringToFront()
       }
       await button(source, 'Play test signal').click()
     }
     await expect(button(source, 'Playing')).toBeVisible()
+    if (display && surface) {
+      console.log('Desktop preview', await client.evaluate(async ({desktopCapturer}) => {
+        const sources = await desktopCapturer.getSources({types: ['screen'], thumbnailSize: {width: 64, height: 48}})
+        return sources.map(({thumbnail}) => {
+          const {width, height} = thumbnail.getSize()
+          const offset = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4
+          return {width, height, center: [...thumbnail.toBitmap().subarray(offset, offset + 3)]}
+        })
+      }))
+    }
     if (surface) console.log('Browser surface', await source.evaluate(() => ({
       width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
     })))
@@ -226,6 +245,11 @@ test('real browser window, screen sound and microphone reach the viewer', async 
     if (sender !== 'guest') await Promise.all([host && present(host), guest && receive(guest.page)])
     if (sender !== 'host' && surface !== 'display') await Promise.all([host && receive(host.page), guest && present(guest)])
     if (testDisplay && sender === 'guest') {
+      if (surface && host) await host.client.evaluate(({BrowserWindow}) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        win.webContents.setBackgroundThrottling(false)
+        win.hide()
+      })
       await Promise.all([host && receive(host.page), guest && present(guest, true)])
     }
     if (role === 'guest') await expect(button(guest!.page, 'Join room')).toBeVisible({timeout})
