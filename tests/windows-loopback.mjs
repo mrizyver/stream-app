@@ -18,7 +18,11 @@ execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
     throw 'Expected a virtual machine'
   }
   $devices = Get-CimInstance Win32_SoundDevice | Where-Object { $_.Status -eq 'OK' }
-  if ($devices) { throw 'Refusing to play on an active sound device' }
+  $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object Status -eq 'OK')
+  if ($devices.Name -notmatch 'VB-Audio' -or $endpoints.FriendlyName -notmatch 'VB-Audio' -or
+      !($endpoints.FriendlyName -match 'CABLE Input')) {
+    throw 'Only the VB-CABLE virtual output may be active'
+  }
 `], {stdio: 'inherit'})
 
 const helper = resolve('native/windows/audio-capture.exe')
@@ -98,6 +102,7 @@ try {
   browser = await chromium.launch({channel: 'chrome', headless: false,
     args: ['--autoplay-policy=no-user-gesture-required']})
   const external = await browser.newPage()
+  console.log('Virtual output ready for both test signals')
   const pid = await client.evaluate(({BrowserWindow}) => {
     BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(false)
     return process.pid

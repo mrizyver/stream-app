@@ -42,6 +42,10 @@ jobs:
           $endpoints = @(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue)
           Write-Host "Audio endpoints: $($endpoints.Count)"
           $endpoints | Select-Object Status, FriendlyName | Format-Table
+      - name: Install VB-CABLE on the disposable ARM64 VM
+        if: matrix.audio != 'tab' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: ./tests/windows-audio-device.ps1
       - run: npm ci
       - run: npm run build
       - name: Build ARM64 process loopback helper
