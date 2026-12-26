@@ -62,6 +62,7 @@ export type PlaybackShortcut = 'toggle' | 'select' | undefined
 
 export function usePlaybackControl(call: Call, owner: string, shareId: string, shortcut: PlaybackShortcut) {
   const allowed = call.canControlPlayback(owner, shareId)
+  const local = owner === call.identity
   const [notice, setNotice] = useState<{result: keyof typeof feedback; id: number; label: string}>()
   const result = notice?.result
   const count = useRef(0)
@@ -99,6 +100,7 @@ export function usePlaybackControl(call: Call, owner: string, shareId: string, s
     if (!shortcut) return
     const onSpace = (event: KeyboardEvent) => {
       if (event.key !== ' ' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (document.querySelector('.leave-confirmation:modal') || (local && document.querySelector('dialog:modal'))) return
       // Capture both phases before a focused button, field or dialog can use Space.
       event.preventDefault()
       event.stopPropagation()
@@ -110,14 +112,14 @@ export function usePlaybackControl(call: Call, owner: string, shareId: string, s
       document.removeEventListener('keydown', onSpace, true)
       document.removeEventListener('keyup', onSpace, true)
     }
-  }, [shortcut, toggle])
+  }, [shortcut, toggle, local])
 
-  const button = owner === call.identity ? <PlaybackAccess call={call} shareId={shareId}/> :
+  const button = local ? <PlaybackAccess call={call} shareId={shareId}/> :
     <IconButton icon={allowed ? CirclePlay : LockKeyhole} label={allowed ? 'Play or pause' : 'Playback access required'}
       tip={allowed ? 'Play / pause' : 'Access help'} className="playback-button" data-playback-button onClick={() => toggle()}/>
   const Icon = result && feedback[result].icon
   const overlay = <>
-    {allowed && <small className="playback-hint" data-playback-control>
+    {allowed && !local && <small className="playback-hint" data-playback-control>
       <CirclePlay size={16} aria-hidden="true"/>Space to play or pause
     </small>}
     <div role="status" className="playback-feedback">

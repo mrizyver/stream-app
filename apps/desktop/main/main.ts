@@ -1,13 +1,21 @@
-import {app,BrowserWindow,clipboard,ipcMain,session,protocol,net} from 'electron'
-import {spawn,execFile, type ChildProcess} from 'node:child_process'
+import {app,BrowserWindow,clipboard,ipcMain,session,protocol,net,shell} from 'electron'
+import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
+import {freemem} from 'node:os'
 import {join,resolve,sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
+import {version as sourceVersion} from '../../../package.json'
 import {parseInvite} from '../src/contracts'
 import {captureError,getScreens,openSettings,requestAccess} from './access'
 import {floatingPip} from './pip'
+import {startTabAudio} from './tab-audio'
+import {createDiagnostics,logStartup} from './diagnostics'
 
 const testMode=!app.isPackaged && process.env.ROOMTONE_TEST==='1'
+// Opt in only for the isolated, uniquely named browser fixture.
+const testWindow=testMode && process.env.ROOMTONE_BROWSER_TEST==='1' &&
+  /^RoomtoneProbe[a-f0-9]{32}$/.test(process.env.ROOMTONE_TEST_WINDOW ?? '')
+  ? process.env.ROOMTONE_TEST_WINDOW : undefined
 // Keep Roomtone's own audio/video elements out of the system media-key path.
 if(!testMode){
   const disabled=app.commandLine.getSwitchValue('disable-features')
@@ -26,13 +34,25 @@ const trustedOrigin=(value:string)=>value===origin || value===origin+'/'
 if(base.protocol!=='https:' && !(base.protocol==='http:' && ['localhost','127.0.0.1'].includes(base.hostname))) throw Error('Use HTTPS for remote rooms')
 const platform={darwin:'macos',win32:'windows',linux:'linux'}[process.platform as 'darwin'|'win32'|'linux']
 const helper=join(app.isPackaged?process.resourcesPath:root,'native',platform,'audio-capture'+(process.platform==='win32'?'.exe':''))
-const active=new Map<string,ChildProcess>()
+const active=new Map<string,()=>void>()
+const endpointTest=!!testWindow && platform==='windows' && process.env.ROOMTONE_TEST_ENDPOINT==='1'
+const tabSound=platform==='windows' && !endpointTest && (!testMode || !!testWindow)
+const testDisplay=!!testWindow && process.env.ROOMTONE_TEST_DISPLAY==='1'
 let win:BrowserWindow
 let pip:ReturnType<typeof floatingPip> | undefined
 let invite=''
 let source:Electron.DesktopCapturerSource|undefined
 let choices:Electron.DesktopCapturerSource[]=[]
 let screenRequest=0
+let testWindowSelected=false
+let screenGranted=false
+let diagnostics:ReturnType<typeof createDiagnostics>
+function logLoad(){
+  const metrics=app.getAppMetrics()
+  const cpu=metrics.reduce((sum,item)=>sum+item.cpu.percentCPUUsage,0)
+  const memory=metrics.reduce((sum,item)=>sum+item.memory.workingSetSize,0)
+  diagnostics.log('load',`Roomtone CPU ${Math.round(cpu)}% memory ${Math.round(memory/1024)} MiB free ${Math.round(freemem()/1048576)} MiB`)
+}
 protocol.registerSchemesAsPrivileged([{scheme:'roomtone-app',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}])
 function receive(args:string[]) {
   const raw=args.find(x=>x.startsWith('roomtone://join/'))
@@ -48,20 +68,23 @@ if(!testMode&&!app.requestSingleInstanceLock())app.exit()
 app.on('second-instance',(_,args)=>receive(args))
 receive(process.argv)
 function stop(id:string){
-  const child=active.get(id)
-  if(!child)return
+  const close=active.get(id)
+  if(!close)return
   active.delete(id)
-  if(process.platform==='win32')child.stdin?.end()
-  else child.kill('SIGTERM')
-  const timer=setTimeout(()=>child.kill('SIGKILL'),1500)
-  child.once('exit',()=>clearTimeout(timer))
+  close()
+  diagnostics.log('capture','stopped')
 }
 function cancelScreen(){
   ++screenRequest
   choices=[]
   source=undefined
 }
+function endScreen(){
+  screenGranted=false
+  testWindowSelected=false
+}
 function release(){
+  endScreen()
   pip?.setEnabled(false)
   for(const id of active.keys()) stop(id)
   cancelScreen()
@@ -75,7 +98,9 @@ function handle(name:string,fn:(...args:any[])=>unknown){
     try {
       return {ok:true,value:await fn(...args)}
     } catch (error) {
-      return {ok:false,error:error instanceof Error ? error.message : 'Request failed.'}
+      const message=error instanceof Error ? error.message : 'Request failed.'
+      diagnostics.log(name+' failed',message)
+      return {ok:false,error:message}
     }
   })
 }
@@ -88,30 +113,64 @@ function copyInvite(link:string){
   clipboard.writeText(link)
 }
 async function startCapture(id:string,target:string){
-  if(target==='system') throw Error('System audio is unavailable until call audio isolation is verified.')
+  if(target==='system' && (testMode ? !testWindowSelected : platform==='linux' || (tabSound && !screenGranted))) {
+    throw Error('Stream sound is unavailable on this computer.')
+  }
   if(typeof id!=='string'||typeof target!=='string'||!/^[a-z0-9-]{1,48}$/.test(id)||
-     !/^[0-9]{1,20}$/.test(target)||active.has(id)) throw Error('Invalid capture request')
-  const child=spawn(helper,['capture',target,String(process.pid)],{stdio:[process.platform==='win32'?'pipe':'ignore','pipe','pipe'],windowsHide:true})
-  active.set(id,child)
+     (target!=='system' && !/^[0-9]{1,20}$/.test(target))||active.has(id)) throw Error('Invalid capture request')
+  if(target==='system' && tabSound){
+    diagnostics.log('capture','waiting for browser tab')
+    let received=false
+    const close=startTabAudio(bytes=>{
+      if(!received){
+        received=true
+        diagnostics.log('capture','browser tab connected')
+      }
+      if(active.get(id)===close&&!win.isDestroyed())win.webContents.send('samples',id,bytes)
+    },message=>{
+      if(active.get(id)!==close)return
+      active.delete(id)
+      diagnostics.log('capture failed',message)
+      if(!win.isDestroyed())win.webContents.send('failure',id,message)
+    },url=>shell.openExternal(url),event=>diagnostics.log('capture',event))
+    active.set(id,close)
+    return
+  }
+  const executable=endpointTest ? join(root,'.tools','test-capture.exe') : helper
+  diagnostics.log('capture',target==='system'?'system audio':'application audio')
+  const child=spawn(executable,['capture',target,String(process.pid)],{stdio:[process.platform==='win32'?'pipe':'ignore','pipe','pipe'],windowsHide:true})
+  const close=()=>{
+    if(process.platform==='win32')child.stdin?.end()
+    else child.kill('SIGTERM')
+    const timer=setTimeout(()=>child.kill('SIGKILL'),1500)
+    child.once('exit',()=>clearTimeout(timer))
+  }
+  active.set(id,close)
   let detail=''
   child.stderr?.on('data',data=>{detail=(detail+data.toString()).slice(-400)})
   child.stdout?.on('data',(data:Buffer)=>{
-    if(active.get(id)===child&&!win.isDestroyed())win.webContents.send('samples',id,Uint8Array.from(data).buffer)
+    if(active.get(id)===close&&!win.isDestroyed())win.webContents.send('samples',id,Uint8Array.from(data).buffer)
   })
   child.once('error',error=>{detail=error.message})
   child.once('close',()=>{
-    if(active.get(id)!==child)return
+    if(active.get(id)!==close)return
     active.delete(id)
-    if(!win.isDestroyed())win.webContents.send('failure',id,captureError(detail.trim()))
+    const message=captureError(detail.trim())
+    diagnostics.log('capture failed',message)
+    if(!win.isDestroyed())win.webContents.send('failure',id,message)
   })
 }
 async function playbackCommand(command:'playback-access'|'play-pause', args:unknown[]){
   if(args.length)throw Error('Playback commands take no arguments.')
   const expected=command==='playback-access'?'ready':'toggle'
   if(testMode)return expected
-  const log=(status:string)=>console.info('[roomtone:playback]',process.platform,command,status)
+  const log=(status:string)=>{
+    diagnostics.log(command,status)
+    console.info('[roomtone:playback]',process.platform,command,status)
+  }
   log('started')
-  const result=await promisify(execFile)(helper,[command],{timeout:3000,windowsHide:true})
+  const timeout=platform==='windows' && command==='playback-access'?12000:3000
+  const result=await promisify(execFile)(helper,[command],{timeout,windowsHide:true})
     .catch(error=>{
       const detail=String(error.stderr)
       if(process.platform==='darwin' && detail.includes('Accessibility')){
@@ -123,7 +182,12 @@ async function playbackCommand(command:'playback-access'|'play-pause', args:unkn
         log('no-active-player')
         throw Error('Start a video in a supported player, then retry from the playback shield.')
       }
-      log(error.killed?'timeout':error.code==='ENOENT'?'missing-helper':'failed')
+      if(error.killed){
+        log('timeout')
+        logLoad()
+        throw Error('Playback control timed out. Use the shield on your share to retry.')
+      }
+      log(error.code==='ENOENT'?'missing-helper':'failed')
       throw Error('Unable to use playback control. Check the Roomtone helper and try again.')
     })
   if(result.stdout.trim()!==expected){
@@ -134,7 +198,14 @@ async function playbackCommand(command:'playback-access'|'play-pause', args:unkn
   return expected
 }
 app.whenReady().then(async()=>{
-  if(app.isPackaged) app.setAsDefaultProtocolClient('roomtone')
+  diagnostics=createDiagnostics(app.getPath('userData'))
+  // A development launcher can supply Electron's own version as the app version.
+  void logStartup(diagnostics.log,app.isPackaged?app.getVersion():sourceVersion)
+  if(platform==='windows') app.getAppMetrics()
+  if(app.isPackaged) {
+    const registered=app.setAsDefaultProtocolClient('roomtone')
+    diagnostics.log('invitation protocol',registered?'registered':'registration failed')
+  }
   const dist=join(root,'dist')
   protocol.handle('roomtone-app',request=>{
     const url=new URL(request.url)
@@ -157,9 +228,22 @@ app.whenReady().then(async()=>{
     const selected=source
     cancelScreen()
     if(!selected)return cb(null)
+    screenGranted=true
+    diagnostics.log('share',selected.id.startsWith('screen:')?'display':'window')
+    testWindowSelected=!!testWindow
     cb({video:selected})
   })
   handle('copy-invite',copyInvite)
+  handle('copy-logs',()=>diagnostics.copy())
+  handle('export-logs',(...args:unknown[])=>{
+    if(args.length)throw Error('Export logs takes no arguments.')
+    diagnostics.exportFile(app.getPath('downloads'))
+  })
+  handle('log-event',(event:string,detail:string)=>{
+    if(!['error','connection','source'].includes(event) || typeof detail!=='string') throw Error('Invalid diagnostic event')
+    diagnostics.log(event,detail)
+    if(platform==='windows' && event==='source' && ['tab audio stalled','share track ended','mic track ended'].includes(detail)) logLoad()
+  })
   handle('request-access',kind=>requestAccess(kind,testMode))
   handle('open-settings',kind=>openSettings(kind,testMode))
   handle('initial-invite',()=>invite)
@@ -175,6 +259,7 @@ app.whenReady().then(async()=>{
       })
     const body=await response.json()
     if(!response.ok)throw Error(body.error||'Room service unavailable')
+    diagnostics.log('room',route+' succeeded')
     if(route==='join' && data.transport==='p2p'){
       if(body.transport!=='p2p')throw Error('This room service needs an update for direct calls.')
       const signal=new URL('/signal',base)
@@ -186,10 +271,12 @@ app.whenReady().then(async()=>{
   handle('screens',async()=>{
     cancelScreen()
     const request=screenRequest
-    const sources=await getScreens(testMode)
+    const sources=await getScreens(testMode && !testWindow)
     if(request!==screenRequest) return []
-    choices=sources
-    return choices.map(s=>({id:s.id,label:s.name,thumbnail:s.thumbnail.toDataURL()}))
+    choices=testWindow ? sources.filter(s=>testDisplay && s.id.startsWith('screen:') ||
+      s.id.startsWith('window:') && s.name.includes(testWindow)) : sources
+    return choices.map(s=>({id:s.id,label:testWindow && s.id.startsWith('window:') ? testWindow : s.name,
+      thumbnail:s.thumbnail.toDataURL()}))
   })
   handle('select-screen',(id:string)=>{
     source=choices.find(c=>c.id===id)
@@ -197,6 +284,7 @@ app.whenReady().then(async()=>{
     if(!source)throw Error('Choose a screen again.')
   })
   handle('cancel-screen',cancelScreen)
+  handle('end-screen',endScreen)
   handle('apps',async()=>{
     try {
       const result=await promisify(execFile)(helper,['list'],{timeout:5000,windowsHide:true})
@@ -212,8 +300,13 @@ app.whenReady().then(async()=>{
   win=new BrowserWindow({width:1230,height:820,minWidth:850,minHeight:580,backgroundColor:'#111418',
     webPreferences:{preload:join(dist,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,
     disableHtmlFullscreenWindowResize:process.platform==='darwin',
-    additionalArguments:['--invite-origin='+inviteOrigin,...(testMode?['--roomtone-test']:[])]}})
+    additionalArguments:['--invite-origin='+inviteOrigin,...(testMode?['--roomtone-test']:[]),
+      ...(tabSound?['--roomtone-tab-audio']:[])]}})
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+  win.webContents.on('console-message',event=>{
+    if(event.level==='error')diagnostics.log('renderer error',event.message)
+  })
+  win.webContents.on('render-process-gone',(_,details)=>diagnostics.log('renderer stopped',details.reason))
   pip=floatingPip(win,dist,page)
   handle('pip-enable',(enabled:boolean)=>pip!.setEnabled(enabled))
   handle('pip-update',snapshot=>pip!.update(snapshot))

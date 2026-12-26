@@ -82,6 +82,7 @@ function setupCapture() {
   } as unknown as AudioContext
   const unsubscribe = vi.fn()
   const desktop = {
+    logEvent: vi.fn(),
     onSamples: vi.fn<typeof window.desktop.onSamples>(() => unsubscribe),
     onFailure: vi.fn<typeof window.desktop.onFailure>(() => unsubscribe),
     startCapture: vi.fn<typeof window.desktop.startCapture>().mockResolvedValue(undefined),
@@ -179,6 +180,49 @@ it('reports silent app audio once without stopping playback when the player star
   expect(onError).not.toHaveBeenCalled()
   expect(track.stop).not.toHaveBeenCalled()
   samples('one', stereo(128))
+  capture.stop()
+})
+
+it('keeps a selected tab through a short packet stall and releases it after a sustained outage', async () => {
+  vi.useFakeTimers()
+  const {context, desktop, onError, port} = setupCapture()
+  Object.assign(desktop, {tabAudio: true})
+  const capture = await captureAudio(context, 'one', 'system', onError)
+  const samples = desktop.onSamples.mock.calls[0][0]
+  samples('one', stereo(128))
+  vi.advanceTimersByTime(9000)
+  expect(desktop.logEvent).toHaveBeenCalledWith('source', 'tab audio stalled')
+  expect(desktop.stopCapture).not.toHaveBeenCalled()
+  samples('one', stereo(128))
+  expect(desktop.logEvent).toHaveBeenCalledWith('source', 'tab audio resumed after 9000 ms')
+  expect(port.postMessage).toHaveBeenCalledTimes(2)
+  vi.advanceTimersByTime(19000)
+  expect(onError).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(1000)
+  expect(onError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Unmute stream sound'))
+  capture.stop()
+  expect(desktop.stopCapture).toHaveBeenCalledOnce()
+})
+
+it('distinguishes browser approval, silent packets and a returning signal without logging each packet', async () => {
+  vi.useFakeTimers()
+  const {context, desktop, onError} = setupCapture()
+  Object.assign(desktop, {tabAudio: true})
+  const capture = await captureAudio(context, 'one', 'system', onError)
+  const samples = desktop.onSamples.mock.calls[0][0]
+  vi.advanceTimersByTime(6000)
+  expect(desktop.logEvent).not.toHaveBeenCalled()
+  for (let i = 0; i < 7; i++) {
+    samples('one', new ArrayBuffer(1024))
+    vi.advanceTimersByTime(1000)
+  }
+  samples('one', stereo(128))
+  samples('one', stereo(128))
+  expect(desktop.logEvent.mock.calls).toEqual([
+    ['source', 'stream audio silent for 5 seconds'],
+    ['source', 'stream audio signal detected'],
+  ])
+  expect(onError).not.toHaveBeenCalled()
   capture.stop()
 })
 

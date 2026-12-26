@@ -7,13 +7,14 @@ import {defaultDevice, deviceName, deviceChoices, selectedInput} from './devices
 import {describeError, ErrorBar, type Problem} from './errors'
 import {availableChoice, layouts, Preferences, type Layout} from './preferences'
 import {cameraHeights, frameRates, shareHeights, type VideoSettings} from './quality'
-import {IconButton, soundIcon} from './controls'
-import {AudioLines, Check, ChevronUp, Copy, DoorOpen, Grid2X2, LayoutPanelTop, Mic, MicOff, MonitorUp,
-  PanelRight, PhoneOff, RefreshCw, Settings, Square, Video as VideoIcon, VideoOff, VolumeX, X} from 'lucide-react'
+import {DeviceButton, IconButton, soundIcon} from './controls'
+import {AudioLines, Check, ChevronUp, Copy, DoorOpen, Grid2X2, LayoutPanelTop, MicOff, MonitorUp,
+  PanelRight, PhoneOff, RefreshCw, Settings, Square, Video as VideoIcon, VolumeX, X} from 'lucide-react'
 import {Stage, useSpeakers} from './stage'
 import {FloatingPip, PipControl} from './floating-pip'
 import {SharePicker} from './share-picker'
 import {Outputs} from './audio-controls'
+import {Diagnostics} from './diagnostics'
 import './style.css'
 
 const desktop = window.desktop
@@ -31,6 +32,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
   const closePicker = useCallback(() => setPicker(false), [])
   const [busy, setBusy] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
+  const leave = useRef<HTMLDialogElement>(null)
   const {preferences} = call
   const [layout, setLayout] = useState(preferences.layout)
   const chooseLayout = (next: Layout) => {
@@ -52,8 +54,21 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
   const mic = selectedInput(devices, 'mic', preferences.history.mic)
   const cam = selectedInput(devices, 'camera', preferences.history.camera)
   const inputs = deviceChoices(devices, 'mic')
-  const streamSound = sources.find(item => item.audio && item.source.pair === share?.source.id && share)
+  const streamSound = share && sources.find(item => item.audio && item.source.pair === share.source.id)
   const cameras = deviceChoices(devices, 'camera')
+  const media = {camera: !!camera, mic: !!mics.length && !call.microphonesMuted, busy}
+  const setMedia = (kind: 'camera' | 'mic', enabled: boolean) => {
+    if (busy || media[kind] === enabled) return
+    if (kind === 'camera') {
+      if (camera) call.remove(camera.source.id)
+      else void run(() => call.add('camera', cam))
+    } else {
+      void run(async () => {
+        if (mics.length || call.microphonesMuted) await call.muteMicrophones()
+        if (!mics.length) await call.add('mic', mic)
+      })
+    }
+  }
   const changeDevice = (kind: 'camera' | 'mic', id: string) => {
     const current = kind === 'camera' ? camera : mics[0]
     const device = (kind === 'camera' ? cameras : inputs).find(item => item.id === id)
@@ -67,43 +82,44 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
 
   return <div className="workspace">
     <div className="call-content">
-      <Stage call={call} layout={layout} speakers={speakers} outputs={outputs}/>
+      <Stage call={call} layout={layout} speakers={speakers} outputs={outputs} media={media} setMedia={setMedia}/>
       <aside hidden={!settings} aria-label="Call settings" id="call-panel">
         <div className="heading">
           <h2>Call settings</h2>
           <IconButton icon={X} label="Close panel" tip="Close" onClick={() => setSettings(false)}/>
         </div>
-          <fieldset className="video-settings" disabled={busy}>
-            <legend>Video quality</legend>
-            <label>Camera resolution
-              <select value={call.videoSettings.camera} onChange={event => changeVideo({
-                camera: Number(event.target.value) as VideoSettings['camera'],
-              })}>
-                {cameraHeights.map(height => <option key={height} value={height}>{height}p</option>)}
-              </select>
-            </label>
-            <label>Screen share resolution
-              <select value={call.videoSettings.share} onChange={event => changeVideo({
-                share: Number(event.target.value) as VideoSettings['share'],
-              })}>
-                {shareHeights.map(height => <option key={height} value={height}>{height}p</option>)}
-              </select>
-            </label>
-            <label>Frame rate
-              <select value={call.videoSettings.fps} onChange={event => changeVideo({
-                fps: Number(event.target.value) as VideoSettings['fps'],
-              })}>
-                {frameRates.map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
-              </select>
-            </label>
-            <label className="adaptive-video">
-              <input type="checkbox" checked={call.videoSettings.adaptive}
-                onChange={event => changeVideo({adaptive: event.target.checked})}/>
-              Adjust quality to connection
-            </label>
-            <small role="status">{call.videoStatus}</small>
-          </fieldset>
-          {hostButtons && <section className="row"><h3>Room</h3>{hostButtons}</section>}
+        <fieldset className="video-settings" disabled={busy}>
+          <legend>Video quality</legend>
+          <label>Camera resolution
+            <select value={call.videoSettings.camera} onChange={event => changeVideo({
+              camera: Number(event.target.value) as VideoSettings['camera'],
+            })}>
+              {cameraHeights.map(height => <option key={height} value={height}>{height}p</option>)}
+            </select>
+          </label>
+          <label>Screen share resolution
+            <select value={call.videoSettings.share} onChange={event => changeVideo({
+              share: Number(event.target.value) as VideoSettings['share'],
+            })}>
+              {shareHeights.map(height => <option key={height} value={height}>{height}p</option>)}
+            </select>
+          </label>
+          <label>Frame rate
+            <select value={call.videoSettings.fps} onChange={event => changeVideo({
+              fps: Number(event.target.value) as VideoSettings['fps'],
+            })}>
+              {frameRates.map(fps => <option key={fps} value={fps}>{fps} FPS</option>)}
+            </select>
+          </label>
+          <label className="adaptive-video">
+            <input type="checkbox" checked={call.videoSettings.adaptive}
+              onChange={event => changeVideo({adaptive: event.target.checked})}/>
+            Adjust quality to connection
+          </label>
+          <small role="status">{call.videoStatus}</small>
+        </fieldset>
+        {hostButtons && <section className="row"><h3>Room</h3>{hostButtons}</section>}
+        <Diagnostics report={report}/>
       </aside>
     </div>
     <div className="call-bar">
@@ -113,58 +129,53 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
       </div>
       <div className="controls" role="group" aria-label="Call controls">
         <div className="device-pair">
-        <IconButton icon={camera ? VideoIcon : VideoOff} label={camera ? 'Turn camera off' : 'Turn camera on'}
-          tip={camera ? 'Camera off' : 'Camera on'}
-          disabled={busy} aria-pressed={!!camera} onClick={() => camera
-          ? call.remove(camera.source.id) : run(() => call.add('camera', cam))}/>
-        <IconButton className="device-arrow" icon={ChevronUp} label="Camera devices" tip="Cameras" popoverTarget="camera-devices"/>
-        <div popover="auto" className="device-menu" id="camera-devices">
-          <label>Camera
-            <select value={camera?.input?.slice(7) ?? cam.id} disabled={busy} onChange={event => changeDevice('camera', event.target.value)}>
-              {cameras.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-            </select>
-          </label>
-        </div>
+          <DeviceButton kind="camera" active={media.camera} disabled={busy} setMedia={setMedia}/>
+          <IconButton className="device-arrow" icon={ChevronUp} label="Camera devices" tip="Cameras" popoverTarget="camera-devices"/>
+          <div popover="auto" className="device-menu" id="camera-devices">
+            <label>Camera
+              <select value={camera?.input?.slice(7) ?? cam.id} disabled={busy} onChange={event => changeDevice('camera', event.target.value)}>
+                {cameras.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+              </select>
+            </label>
+          </div>
         </div>
         <div className="device-pair">
-        <IconButton icon={mics.length && !call.microphonesMuted ? Mic : MicOff}
-          tip={!mics.length ? 'Mic on' : call.microphonesMuted ? 'Unmute' : 'Mute'}
-          label={!mics.length ? 'Turn microphone on' : call.microphonesMuted ? 'Unmute microphones' : 'Mute microphones'}
-          disabled={busy} aria-pressed={!!mics.length && !call.microphonesMuted} onClick={() => run(async () => {
-          if (!mics.length) {
-            if (call.microphonesMuted) await call.muteMicrophones()
-            await call.add('mic', mic)
-          } else await call.muteMicrophones()
-        })}/>
-        <IconButton className="device-arrow" icon={ChevronUp} label="Audio devices" tip="Audio devices" popoverTarget="audio-devices"/>
-        <div popover="auto" className="device-menu" id="audio-devices">
-          <label>Microphone
-            <select value={mics[0]?.input?.slice(4) ?? mic.id} disabled={busy} onChange={event => changeDevice('mic', event.target.value)}>
-              {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-            </select>
-          </label>
-          <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
-            change={id => call.chooseOutput(id)}/></label>
-          {mics.length > 0 && <IconButton icon={MicOff} label="Turn microphones off" tip="Mics off" disabled={busy}
-            onClick={() => mics.forEach(item => call.remove(item.source.id))}/>}
+          <DeviceButton kind="mic" active={media.mic} available={!!mics.length} disabled={busy} setMedia={setMedia}
+            meter={mics[0]?.muted ? undefined : mics[0]?.audio?.meter}/>
+          <IconButton className="device-arrow" icon={ChevronUp} label="Audio devices" tip="Audio devices" popoverTarget="audio-devices"/>
+          <div popover="auto" className="device-menu" id="audio-devices">
+            <label>Microphone
+              <select value={mics[0]?.input?.slice(4) ?? mic.id} disabled={busy} onChange={event => changeDevice('mic', event.target.value)}>
+                {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+              </select>
+            </label>
+            <div className="output-choice">
+              <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
+                change={id => call.chooseOutput(id)}/></label>
+              <IconButton icon={call.speakersMuted ? VolumeX : soundIcon(1)}
+                tip={call.speakersMuted ? 'Sound on' : 'Sound off'}
+                label={call.speakersMuted ? 'Turn sound on' : 'Turn sound off'}
+                aria-pressed={!call.speakersMuted} onClick={() => call.toggleSpeakers()}/>
+            </div>
+            {desktop.testMode && mics.length > 0 && <IconButton icon={MicOff} label="Turn microphones off" tip="Mics off" disabled={busy}
+              onClick={() => mics.forEach(item => call.remove(item.source.id))}/>}
+          </div>
         </div>
-        </div>
-        <IconButton icon={call.speakersMuted ? VolumeX : soundIcon(1)}
-          tip={call.speakersMuted ? 'Sound on' : 'Sound off'}
-          label={call.speakersMuted ? 'Turn sound on' : 'Turn sound off'}
-          aria-pressed={!call.speakersMuted} onClick={() => call.toggleSpeakers()}/>
         <IconButton icon={share ? Square : MonitorUp} label={share ? 'Stop sharing' : 'Share screen'}
           aria-pressed={!!share} disabled={busy} onClick={() => {
             if (share) call.remove(share.source.id)
             else setPicker(true)
           }}/>
         {streamSound && <IconButton icon={soundIcon(streamSound.muted ? 0 : streamSound.audio!.gain.gain.value)}
+          meter={streamSound.muted ? undefined : streamSound.audio?.meter}
           label={streamSound.muted ? 'Unmute stream sound' : 'Mute stream sound'}
           tip={streamSound.muted ? 'Unmute stream' : 'Mute stream'}
-          aria-pressed={!streamSound.muted} disabled={busy || !streamSound.publication}
+          aria-pressed={!streamSound.muted} disabled={busy || !streamSound.publication ||
+            (desktop.platform !== 'darwin' && !desktop.tabAudio && !desktop.testMode)}
           onClick={() => run(() => call.mute(streamSound.source.id))}/>}
-        {share && <PipControl key={share.source.id} call={call} lastSpeaker={speakers.last}/>}
-        <IconButton icon={DoorOpen} label="Leave" className="leave" onClick={() => call.close()}/>
+        {share && <PipControl key={share.source.id} call={call} lastSpeaker={speakers.last} media={media} setMedia={setMedia}/>}
+        <IconButton icon={DoorOpen} label="Leave" className="leave" aria-haspopup="dialog"
+          onClick={() => leave.current?.showModal()}/>
         {desktop.testMode && ([false, true] as const).map(returnOnly => <IconButton key={String(returnOnly)} disabled={busy}
           icon={returnOnly ? AudioLines : VideoIcon} label={returnOnly ? 'Test return' : 'Test movie'}
           onClick={() => run(async () => (await import('./fixtures')).publishFixture(call, returnOnly))}/>)}
@@ -179,6 +190,11 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
           aria-expanded={settings} onClick={() => setSettings(!settings)}/>
       </div>
     </div>
+    <dialog ref={leave} className="leave-confirmation" aria-labelledby="leave-title">
+      <h2 id="leave-title">Leave call?</h2>
+      <IconButton icon={X} label="Stay in call" tip="Stay" onClick={() => leave.current?.close()}/>
+      <IconButton icon={DoorOpen} label="Confirm leave" tip="Leave" className="leave" onClick={() => call.close()}/>
+    </dialog>
     {picker && <SharePicker call={call} onClose={closePicker} report={report}/>}
   </div>
 }
@@ -193,10 +209,14 @@ function App() {
   const [copied, setCopied] = useState(false)
   const report = useCallback((error: unknown, permission?: Problem['permission']) => {
     const problem = describeError(error, permission)
+    desktop.logEvent('error', problem.message)
     setErrors(history => [...history, problem])
   }, [])
   const [busy, setBusy] = useState(false)
   const [call, setCall] = useState<Call>()
+  useEffect(() => {
+    if (call) desktop.logEvent('connection', call.state + ' · ' + (call.participants.size + 1) + ' people')
+  }, [call, call?.state, call?.participants.size])
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const link = (desktop.inviteOrigin ? desktop.inviteOrigin + '/join#' : 'roomtone://join/') + invite
   const [, redraw] = useState(0)

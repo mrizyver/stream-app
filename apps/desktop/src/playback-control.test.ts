@@ -53,6 +53,25 @@ it('allows exactly one native command for a granted peer and share, even with co
   expect(command).toHaveBeenCalledTimes(2)
 })
 
+it('serializes presenter and viewer commands without granting or revoking access', async () => {
+  const {control, command, send, report} = setup()
+  control.setGrant('movie', 'bea', true)
+  const {grant} = send.mock.calls[0][1]
+  const request = {type: 'play-pause', share: 'movie', grant, sequence: 1}
+  const local = control.toggleLocal()
+  await control.receive('bea', request)
+  await expect(local).resolves.toBe('toggle')
+  expect(send).toHaveBeenLastCalledWith('bea', {...request, type: 'result', result: 'failed'})
+  expect(command).toHaveBeenCalledOnce()
+
+  const remote = control.receive('bea', {...request, sequence: 2})
+  await expect(control.toggleLocal()).rejects.toThrow('already running')
+  await remote
+  expect(command).toHaveBeenCalledTimes(2)
+  expect(report).not.toHaveBeenCalled()
+  expect(control.hasGrant('movie', 'bea')).toBe(true)
+})
+
 it('rejects stale requests after revocation, regranting, departure and share removal', async () => {
   const {control, send, command, active} = setup()
   control.setGrant('movie', 'bea', true)

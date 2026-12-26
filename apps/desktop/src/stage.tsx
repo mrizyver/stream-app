@@ -6,6 +6,8 @@ import {IconButton} from './controls'
 import {TileAudio} from './audio-controls'
 import type {Device} from './contracts'
 import {SpeakerPip} from './speaker-pip'
+import {PipDevices, type PipControls} from './floating-pip'
+import {initialSpeaker, selectSpeaker, speakerInterval} from './speaker'
 import {PlaybackPulse, usePlaybackControl, type PlaybackShortcut} from './share-controls'
 import type {Call} from './session'
 import type {Layout} from './preferences'
@@ -32,7 +34,8 @@ function VideoFrame({track, video}: Video) {
 function PersonTile({call, outputs, person, speaking, focused}: {
   call: Call; outputs: Device[]; person: Person; speaking: boolean; focused?: boolean
 }) {
-  return <figure data-kind="person" data-focus={focused} data-speaking={speaking} aria-label={person.name}>
+  return <figure data-kind="person" data-local={person.id === call.identity} data-focus={focused}
+    data-speaking={speaking} aria-label={person.name}>
     {person.camera ? <VideoFrame {...person.camera}/> :
       <b className="initial" aria-hidden="true">{Array.from(person.name)[0]?.toUpperCase()}</b>}
     <figcaption>
@@ -44,7 +47,7 @@ function PersonTile({call, outputs, person, speaking, focused}: {
   </figure>
 }
 
-function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking, toggleFullscreen, shortcut, select}: {
+function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking, toggleFullscreen, shortcut, select, media, setMedia}: PipControls & {
   call: Call; outputs: Device[]; share: Share; focused: boolean; fullscreen: boolean; speaker?: Person; speaking: boolean
   toggleFullscreen: (id: string, tile: HTMLElement) => Promise<void>
   shortcut: PlaybackShortcut; select: () => void
@@ -52,7 +55,7 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
   const {allowed, overlay, button} = usePlaybackControl(call, share.owner, share.sourceId, shortcut)
   return <figure data-kind="share" data-focus={focused} aria-label={share.name + ' · ' + share.label}
     data-playback-target={shortcut === 'toggle' && allowed}
-    tabIndex={0} aria-keyshortcuts={share.owner !== call.identity ? 'Space' : undefined}
+    tabIndex={0} aria-keyshortcuts={allowed ? 'Space' : undefined}
     aria-description={allowed ? 'Press Space to play or pause' : undefined}
     onFocus={event => {
       if (event.target === event.currentTarget || event.target.matches('[data-playback-button]')) select()
@@ -69,7 +72,8 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
     <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
       onClick={event => toggleFullscreen(share.id, event.currentTarget.parentElement!)}/>
     {fullscreen && speaker && <SpeakerPip name={speaker.name}>
-      <PersonTile call={call} outputs={outputs} person={speaker} speaking={speaking}/>
+      <PersonTile call={call} outputs={outputs} person={{...speaker, notice: call.playbackNotice?.id}} speaking={speaking}/>
+      <div className="pip-actions"><PipDevices media={media} setMedia={setMedia}/></div>
     </SpeakerPip>}
     {overlay}
   </figure>
@@ -79,6 +83,7 @@ export function useSpeakers(call: Call) {
   const [active, setActive] = useState<string[]>([])
   const [last, setLast] = useState('')
   useEffect(() => {
+    let speaker = initialSpeaker
     const timer = setInterval(() => {
       const levels = new Map<string, number>()
       for (const item of call.incoming.values()) {
@@ -87,16 +92,17 @@ export function useSpeakers(call: Call) {
         const volume = level(item.playback.meter)
         if (volume > 0.02) levels.set(id, Math.max(levels.get(id) ?? 0, volume))
       }
-      const ids = [...levels.keys()].sort((a, b) => levels.get(b)! - levels.get(a)!)
+      const ids = [...levels.keys()]
       setActive(previous => previous.join('/') === ids.join('/') ? previous : ids)
-      if (ids.length) setLast(ids[0])
-    }, 200)
+      speaker = selectSpeaker(speaker, levels, call.participants)
+      setLast(speaker.current)
+    }, speakerInterval)
     return () => clearInterval(timer)
   }, [call])
   return {active, last}
 }
 
-export function Stage({call, outputs, layout, speakers}: {
+export function Stage({call, outputs, layout, speakers, media, setMedia}: PipControls & {
   call: Call; outputs: Device[]; layout: Layout; speakers: ReturnType<typeof useSpeakers>
 }) {
   const [fullId, setFullId] = useState('')
@@ -123,14 +129,15 @@ export function Stage({call, outputs, layout, speakers}: {
   }
   const full = shares.find(share => share.id === fullId)
   const remote = people.filter(person => person.id !== local)
-  const speaker = remote.find(person => person.notice) ?? remote.find(person => person.id === last) ??
+  const speaker = remote.find(person => person.id === last) ??
     remote.find(person => person.id === full?.owner) ?? remote[0]
   const focus = shares[0]?.id ?? speaker?.id ?? local
   const mode = full ? 'fullscreen' : layout === 'Auto' ? (shares.length ? 'sidebar' : 'grid') : layout.toLowerCase()
   // Never guess between two visible presentations or redirect a denied share to another player.
   const incoming = shares.filter(share => share.owner !== local)
+  const ownShare = shares.find(share => share.owner === local)
   const shortcut = full?.id ?? (mode === 'spotlight' ? focus :
-    incoming.length === 1 ? incoming[0].id : incoming.find(share => share.id === selected)?.id)
+    shares.find(share => share.id === selected)?.id ?? ownShare?.id ?? (incoming.length === 1 ? incoming[0].id : undefined))
   const count = people.length + shares.length
   const columns = Math.ceil(Math.sqrt(count))
   const rows = Math.ceil(count / columns)
@@ -160,8 +167,8 @@ export function Stage({call, outputs, layout, speakers}: {
 
   return <div className="stage" data-layout={mode}
     style={{'--columns': columns, '--rows': rows, '--tiles': count} as React.CSSProperties}>
-    {shares.map(share => <ShareTile key={share.id} share={share} call={call} outputs={outputs}
-      shortcut={share.owner !== local && share.id === shortcut ? 'toggle' :
+    {shares.map(share => <ShareTile key={share.id} share={share} call={call} outputs={outputs} media={media} setMedia={setMedia}
+      shortcut={share.id === shortcut ? 'toggle' :
         !shortcut && share === incoming[0] ? 'select' : undefined}
       select={() => setSelected(share.id)}
       focused={share.id === (full?.id ?? focus)} fullscreen={full?.id === share.id}

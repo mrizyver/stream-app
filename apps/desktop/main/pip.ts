@@ -11,7 +11,7 @@ function snapshot(value: PipSnapshot): PipSnapshot {
   if (!value || !validName(value.name)) {
     throw Error('Invalid floating preview.')
   }
-  const {name, frame, notice} = value
+  const {name, frame, notice, media} = value
   if (frame !== undefined && (typeof frame !== 'string' || frame.length > 512 * 1024 ||
     !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(frame))) {
     throw Error('Invalid floating preview image.')
@@ -20,7 +20,12 @@ function snapshot(value: PipSnapshot): PipSnapshot {
     throw Error('Invalid floating preview notice.')
   }
   // Forward only the display fields, even if the caller supplied extra properties.
-  return {name, frame, notice}
+  if (!media) return {name, frame, notice}
+  const {camera, mic, busy} = media
+  if (typeof camera !== 'boolean' || typeof mic !== 'boolean' || typeof busy !== 'boolean') {
+    throw Error('Invalid floating preview controls.')
+  }
+  return {name, frame, notice, media: {camera, mic, busy}}
 }
 
 export function floatingPip(main: BrowserWindow, dist: string, page: string) {
@@ -117,6 +122,12 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
   })
   ipcMain.handle('pip-close', (event, ...args) => {
     if (trusted(event) && !args.length) dismiss(true)
+  })
+  ipcMain.handle('pip-media', (event, kind: unknown, value: unknown, ...extra) => {
+    if (!trusted(event) || !visible || !ready || main.isDestroyed() || extra.length ||
+        (kind !== 'camera' && kind !== 'mic') || typeof value !== 'boolean') return
+    if (!latest?.media || latest.media.busy || latest.media[kind] === value) return
+    main.webContents.send('pip-media', kind, value)
   })
 
   return {

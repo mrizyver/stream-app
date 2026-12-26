@@ -9,7 +9,9 @@ const contents = Object.assign(new EventEmitter(), {
   mainFrame: frame, getURL: () => page, send: vi.fn(), setWindowOpenHandler: vi.fn(),
 })
 const app = Object.assign(new EventEmitter(), {
-  isPackaged: false, getAppPath: () => '/app', whenReady: async () => {},
+  isPackaged: false, getAppPath: () => '/app', getPath: () => '/profile', getVersion: () => '0.1.0',
+  getAppMetrics: () => [],
+  whenReady: async () => {},
   commandLine: {getSwitchValue: () => '', appendSwitch: vi.fn(), hasSwitch: () => false},
   requestSingleInstanceLock: () => true,
 })
@@ -45,6 +47,7 @@ beforeAll(async () => {
     ipcRenderer: ipc, contextBridge: {exposeInMainWorld: (_: string, api: Bridge) => { bridge = api }},
   }))
   vi.doMock('node:child_process', () => ({spawn, execFile}))
+  vi.doMock('./diagnostics', () => ({logStartup: vi.fn(), createDiagnostics: () => ({log: vi.fn(), copy: vi.fn(), exportFile: vi.fn()})}))
   await import('./main')
   await import('./preload')
   vi.unstubAllEnvs()
@@ -81,6 +84,13 @@ it('allows media only for the trusted page, including Electron’s trailing slas
   expect(respond.mock.calls).toEqual([[true], [false], [false]])
 })
 
+it('allows exporting logs only from the trusted frame and without a renderer-provided path', async () => {
+  const exportLogs = handlers.get('export-logs')!
+  expect(await exportLogs({...sender, senderFrame: null})).toMatchObject({ok: false})
+  expect(await exportLogs(sender, '/some/path')).toMatchObject({ok: false})
+  await expect(bridge.exportLogs()).resolves.toBeUndefined()
+})
+
 it('rejects IPC from a subframe, a missing frame or another window before touching the clipboard', async () => {
   const link = 'roomtone://join/' + 'a'.repeat(32)
   const copy = handlers.get('copy-invite')!
@@ -113,7 +123,7 @@ it('requests playback access separately from the media command and rejects unexp
   execFile.mockImplementationOnce((_file, _args, _options, callback) => callback(null, {stdout: 'ready\n'}))
   await bridge.requestPlaybackAccess()
   expect(execFile).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/audio-capture(\.exe)?$/), ['playback-access'],
-    expect.objectContaining({timeout: 3000}), expect.any(Function))
+    expect.objectContaining({timeout: process.platform === 'win32' ? 12000 : 3000}), expect.any(Function))
   if (process.platform === 'darwin') {
     execFile.mockImplementationOnce((_file, _args, _options, callback) => callback({stderr: 'Accessibility'}))
     await expect(bridge.requestPlaybackAccess()).rejects.toThrow(/Electron\.app.*Accessibility/)
@@ -202,8 +212,23 @@ it('serves a selected screen once and rejects audio and untrusted frames', async
   expect(respond.mock.calls).toEqual([[null], [null], [null], [{video: screen}], [null]])
 })
 
+it('uses the verified macOS system tap with the main process as the exclusion root', async () => {
+  const child = Object.assign(new EventEmitter(), {kill: vi.fn(), stdin: {end: vi.fn()}})
+  spawn.mockReturnValue(child)
+  if (process.platform !== 'darwin') {
+    await expect(bridge.startCapture('stream', 'system')).rejects.toThrow('unavailable')
+    expect(spawn).not.toHaveBeenCalled()
+    return
+  }
+  await bridge.startCapture('stream', 'system')
+  expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/audio-capture$/),
+    ['capture', 'system', String(process.pid)], expect.any(Object))
+  await bridge.stopCapture('stream')
+  child.emit('exit')
+})
+
 it('rejects unsupported, malformed and duplicate capture requests before spawning another helper', async () => {
-  for (const [id, target] of [['mic', 'system'], ['../app', '13'], ['app', '-1'], ['app', '1;2']]) {
+  for (const [id, target] of [['../app', 'system'], ['../app', '13'], ['app', '-1'], ['app', '1;2']]) {
     await expect(bridge.startCapture(id, target)).rejects.toThrow()
   }
   expect(spawn).not.toHaveBeenCalled()

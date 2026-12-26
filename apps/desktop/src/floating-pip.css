@@ -53,4 +53,13 @@
   height: 30px;
   background: #101318e6;
 }
+.pip-actions button[aria-pressed=false] { color: #ffaba2; background: #372526f5; border-color: #5e3d40 }
+.pip-actions button[aria-pressed=true] { color: #f5f8ff; background: #26303bf5; border-color: #526179 }
+.pip-actions button:hover { background: #343c48 }
+.pip-actions button::after { right: 50%; transform: translateX(50%) }
+.pip-actions button:last-child::after { right: 0; transform: none }
+.speaker-pip .pip-actions { left: 50%; right: auto; top: 5px; transform: translateX(-50%); opacity: 0; pointer-events: none }
+.speaker-pip:is(:hover, :focus-within) .pip-actions { opacity: 1; pointer-events: auto }
+.speaker-pip .pip-actions button { width: 28px; height: 28px }
+.speaker-pip .pip-actions button:last-child::after { right: 50%; transform: translateX(50%) }
 .pip-actions button svg { width: 16px; height: 16px }

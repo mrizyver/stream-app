@@ -2,6 +2,7 @@ import {test as base, expect, _electron as electron, type ElectronApplication, t
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {startTabAudio} from '../apps/desktop/main/tab-audio'
 
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 type OpenClient = (name: string, invite?: string) => Promise<{client: ElectronApplication; page: Page}>
@@ -33,6 +34,54 @@ const test = base.extend<{openClient: OpenClient}>({
       await rm(root, {recursive: true, force: true, maxRetries: 3})
     }
   },
+})
+
+test('golden: camera orientation and Windows tab audio guide', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
+  const {page: host} = await openClient('Alex')
+  const {page, client} = await openClient('Bea', await host.evaluate(() => window.testInvite))
+  await page.setViewportSize({width: 850, height: 580})
+  await button(host, 'Turn camera on').click()
+  await button(page, 'Turn camera on').click()
+  await page.addStyleTag({content: 'button[aria-label^="Test "], .audio-activity {display: none !important}'})
+  await expect(page.locator('video')).toHaveCount(2)
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 640
+    canvas.height = 360
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#192e43'
+    ctx.fillRect(0, 0, 640, 360)
+    ctx.fillStyle = '#ff9258'
+    ctx.font = 'bold 34px monospace'
+    ctx.textAlign = 'center'
+    ctx.fillText('ROOMTONE →', 320, 198)
+    for (const video of document.querySelectorAll('video')) {
+      video.srcObject = null
+      video.poster = canvas.toDataURL()
+    }
+  })
+  await page.mouse.move(0, 0)
+  await expect(page).toHaveScreenshot('camera-orientation.png', {scale: 'css', animations: 'disabled'})
+
+  // Open the real companion page in a muted window without prompting for capture.
+  let stop: () => void
+  const url = await new Promise<string>((resolve, reject) => {
+    stop = startTabAudio(() => {}, reject, async address => resolve(address))
+  })
+  try {
+    const next = client.waitForEvent('window')
+    await client.evaluate(({BrowserWindow}, address) => {
+      const browser = new BrowserWindow({width: 630, height: 460, show: false, webPreferences: {sandbox: true}})
+      browser.webContents.setAudioMuted(true)
+      void browser.loadURL(address)
+    }, url)
+    const tab = await next
+    await expect(button(tab, 'Share tab audio')).toBeEnabled()
+    await expect(tab).toHaveScreenshot('tab-audio-guide.png', {scale: 'css', animations: 'disabled'})
+  } finally {
+    stop!()
+  }
 })
 
 // Use a single real call for the visual baselines. Only the time-varying media
@@ -101,14 +150,15 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
       }
       video.poster = canvas.toDataURL()
     }
-    for (const [index, meter] of [...document.querySelectorAll('meter')].entries()) {
+    for (const meter of document.querySelectorAll('meter')) {
       if (Object.hasOwn(meter, 'value')) continue
-      meter.value = meter.closest('[data-source="Movie audio"]') ? 0.3 : [0.6, 0][index]
+      meter.value = meter.closest('[data-source="Movie audio"]') ? 0.3 : meter.closest('[data-source="Mic B"]') ? 0 : 0.6
       Object.defineProperty(meter, 'value', {set() {}})
     }
   })
   await page.addStyleTag({content: 'button[aria-label^="Test "] { display: none }'})
   await freezeMedia()
+  await page.mouse.move(0, 0)
   await share.focus()
   await expect(button(page, 'Playback access required')).toHaveCSS('opacity', '1')
   await expect(share).toHaveScreenshot('locked-playback.png', {scale: 'css', animations: 'disabled'})
@@ -140,10 +190,14 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await button(page, 'Resize speaker').press('Shift+Equal')
   await share.focus()
   await screenshot('fullscreen-speaker.png')
+  await share.hover()
   await button(page, 'Exit fullscreen').click()
   await expect(page.locator('.speaker-pip')).toHaveCount(0)
 
   await page.setViewportSize({width: 850, height: 580})
+  await button(page, 'Audio devices').click()
+  await screenshot('audio-devices.png')
+  await page.keyboard.press('Escape')
   const thumbnails = await page.evaluate(() => {
     const canvas = document.createElement('canvas')
     canvas.width = 240
@@ -174,6 +228,28 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await screenshot('screen-picker.png')
 })
 
+test('golden: active microphone, stream and diagnostics', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
+  const {page} = await openClient('Alex')
+  await page.setViewportSize({width: 850, height: 580})
+  await button(page, 'Test movie').click()
+  await button(page, 'Call settings').click()
+  await expect(button(page, 'Copy logs')).toBeVisible()
+  await expect(button(page, 'Export logs')).toBeVisible()
+  await page.addStyleTag({content: `
+    button[aria-label^="Test "] { display: none }
+    .audio-activity { --level: .65 !important }
+    button[aria-label="Mute stream sound"] .audio-activity { --level: .35 !important }
+  `})
+  await page.mouse.move(0, 0)
+  await expect(page.locator('.audio-activity')).toHaveCount(2)
+  await expect(page.locator('#call-panel')).toHaveScreenshot('diagnostics.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('.call-bar')).toHaveScreenshot('audio-activity.png', {scale: 'css', animations: 'disabled'})
+  await button(page, 'Leave').click()
+  const confirmation = page.getByRole('dialog', {name: 'Leave call?'})
+  await expect(confirmation).toHaveScreenshot('leave-confirmation.png', {scale: 'css', animations: 'disabled'})
+})
+
 test('call controls show a full-width tooltip above the toolbar on hover and keyboard focus', async ({openClient}) => {
   const {page} = await openClient('Alex')
   await page.setViewportSize({width: 850, height: 580})
@@ -197,9 +273,54 @@ test('call controls show a full-width tooltip above the toolbar on hover and key
   }
   await checkTooltip()
   await page.mouse.move(0, 0)
-  await button(page, 'Turn sound off').press('Tab')
+  await expect(button(page, 'Turn sound off')).toBeHidden()
+  await button(page, 'Audio devices').press('Tab')
   await expect(share).toBeFocused()
   await checkTooltip()
+})
+
+test('switches active camera and microphone from the toolbar without unmuting the mic', async ({openClient}) => {
+  const {page} = await openClient('Alex')
+  await page.evaluate(async () => {
+    const devices = navigator.mediaDevices
+    const list = await devices.enumerateDevices()
+    const camera = list.find(device => device.kind === 'videoinput')!
+    const microphone = list.find(device => device.kind === 'audioinput' && device.deviceId !== 'default')!
+    const capture = devices.getUserMedia.bind(devices)
+    Object.defineProperty(devices, 'enumerateDevices', {value: async () => [
+      ...list, {kind: 'videoinput', deviceId: 'other-camera', label: 'Second camera'},
+      {kind: 'audioinput', deviceId: 'other-mic', label: 'Second microphone'},
+    ]})
+    Object.defineProperty(devices, 'getUserMedia', {value: async (constraints: MediaStreamConstraints) => {
+      const video = !!constraints.video
+      const request = (constraints.video || constraints.audio) as MediaTrackConstraints
+      const id = (request.deviceId as {exact?: string})?.exact
+      if (!id?.startsWith('other-')) return capture(constraints)
+      const stream = await capture({[video ? 'video' : 'audio']: {deviceId: {exact: (video ? camera : microphone).deviceId}}})
+      const track = stream.getTracks()[0]
+      const settings = track.getSettings()
+      Object.defineProperty(track, 'getSettings', {value: () => ({...settings, deviceId: id})})
+      return stream
+    }})
+    devices.dispatchEvent(new Event('devicechange'))
+  })
+  await button(page, 'Turn camera on').click()
+  await button(page, 'Turn microphone on').click()
+  await expect(button(page, 'Mute microphones').locator('.audio-activity')).toHaveCount(1)
+  await button(page, 'Mute microphones').click()
+  await expect(button(page, 'Unmute microphones').locator('.audio-activity')).toHaveCount(0)
+  await button(page, 'Audio devices').click()
+  const mic = page.getByRole('combobox', {name: 'Microphone', exact: true})
+  await mic.selectOption('other-mic')
+  await expect(mic).toHaveValue('other-mic')
+  await expect(button(page, 'Unmute microphones')).toBeVisible()
+  await button(page, 'Camera devices').click()
+  const camera = page.getByRole('combobox', {name: 'Camera', exact: true})
+  await camera.selectOption('other-camera')
+  await expect(camera).toHaveValue('other-camera')
+  await expect(page.locator('video')).toHaveCount(1)
+  await expect.poll(() => page.locator('video').evaluate(video =>
+    ((video as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()[0].getSettings().deviceId)).toBe('other-camera')
 })
 
 test('layouts focus a presentation and fullscreen follows one speaker until sharing ends', async ({openClient}) => {
@@ -213,6 +334,12 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await button(host, 'Test movie').click()
   await expect(stage).toHaveAttribute('data-layout', 'sidebar', {timeout: 15000})
   await expect(share).toBeVisible()
+  await guest.mouse.move(0, 0)
+  await expect(button(guest, 'Fullscreen')).toHaveCSS('opacity', '0')
+  await share.hover()
+  await expect(button(guest, 'Fullscreen')).toHaveCSS('opacity', '1')
+  await expect(button(guest, 'Stream audio for Alex')).toHaveCSS('opacity', '1')
+  await expect(host.locator('figure[data-kind=share] .tile-audio')).toHaveCount(0)
   expect((await share.boundingBox())!.width).toBeGreaterThan((await people.first().boundingBox())!.width)
 
   for (const [choice, layout] of [['Grid', 'grid'], ['Sidebar', 'sidebar'], ['Spotlight', 'spotlight'], ['Auto', 'sidebar']]) {
@@ -288,6 +415,25 @@ test('the picker and long capture errors leave the call bar inside a short windo
   await expect(bar).toBeInViewport({ratio: 1})
   await button(page, 'Dismiss').click()
   await expect(bar).toBeInViewport({ratio: 1})
+  // Capture the export without changing the user's clipboard.
+  await client.evaluate(({clipboard, shell, app}) => {
+    clipboard.writeText = async text => { Object.assign(globalThis, {exportedLogs: text}) }
+    app.setPath('downloads', app.getPath('userData'))
+    shell.showItemInFolder = file => { Object.assign(globalThis, {revealed: file}) }
+  })
+  await button(page, 'Copy logs').click()
+  await expect(page.getByText('Logs copied')).toBeVisible()
+  const logs = await client.evaluate(() => (globalThis as {exportedLogs?: string}).exportedLogs)
+  expect(logs).toContain('room join succeeded')
+  expect(logs).toContain('error Display unavailable')
+  expect(logs).not.toContain(await page.evaluate(() => window.testInvite))
+  await button(page, 'Export logs').click()
+  await expect(page.getByText('Saved to Downloads')).toBeVisible()
+  const saved = await client.evaluate(() => {
+    const file = (globalThis as {revealed?: string}).revealed!
+    return process.getBuiltinModule('node:fs')!.readFileSync(file, 'utf8')
+  })
+  expect(saved).toEqual(logs)
 })
 
 test('screen picker starts muted without discovering audio apps', async ({openClient}) => {

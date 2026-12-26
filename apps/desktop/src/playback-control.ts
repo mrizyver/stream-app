@@ -50,6 +50,20 @@ export class PlaybackControl {
     return this.received.get(peer)?.share === share && this.active(peer, share, false)
   }
 
+  // Presenter and viewer requests share a single native command slot.
+  async toggleLocal() {
+    if (this.busy) throw Error('A playback command is already running.')
+    this.busy = true
+    try {
+      return await this.command()
+    } catch (error) {
+      this.report(error)
+      throw error
+    } finally {
+      this.busy = false
+    }
+  }
+
   setGrant(share: string, peer: string, allowed: boolean) {
     const previous = this.granted.get(peer)
     if (previous?.share === share && !allowed) {
@@ -133,22 +147,14 @@ export class PlaybackControl {
       // must never toggle the original player twice.
       if (sequence <= permission.sequence) return
       permission.sequence = sequence
-      if (this.busy) {
-        reply('failed')
-        return
-      }
-      this.busy = true
       try {
-        const result = await this.command()
+        const result = await this.toggleLocal()
         if (this.granted.get(peer) === permission) {
           reply(result)
           this.notify?.(peer, share)
         }
-      } catch (error) {
-        this.report(error)
+      } catch {
         if (this.granted.get(peer) === permission) reply('failed')
-      } finally {
-        this.busy = false
       }
       return
     }

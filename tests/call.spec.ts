@@ -188,10 +188,11 @@ test('permission retry and canceled preview allow both active devices to carry i
     await listener.getByLabel('Your name').fill('Bea')
     await listener.getByRole('button', {name: 'Join room', exact: true}).click()
     await expect(listener.locator('video')).toHaveJSProperty('videoWidth', 1280, {timeout: 15000})
-    await expect(listener.locator('video')).toHaveCSS('transform', mirrored)
+    await expect(listener.locator('video')).toHaveCSS('transform', 'none')
     await openTileAudio(listener, 'Alex')
     await expect(listener.locator('[data-source]')).toHaveCount(1)
     await button('Leave').click()
+    await button('Confirm leave').click()
     await expect(listener.locator('video, [data-source]')).toHaveCount(0)
     await expect(button('Preview camera')).toBeVisible()
     await expect(page.locator('video, meter')).toHaveCount(0)
@@ -220,16 +221,21 @@ test('repeated calls release live sources and reset host controls without losing
       if (cycle === 0) {
         await button('Change layout').click()
         await button('Spotlight').click()
+      }
+      await button('Audio devices').click()
+      if (cycle === 0) {
         await button('Turn sound off').click()
       }
       await expect(page.locator('.stage')).toHaveAttribute('data-layout', 'spotlight')
       await expect(button('Turn sound on')).toBeVisible()
+      await page.keyboard.press('Escape')
       await button('Turn camera on').click()
       await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
       await button('Turn microphone on').click()
       await expect(button('Turn camera off')).toBeVisible()
       await expect(button('Mute microphones')).toBeVisible()
       await button('Leave').click()
+      await button('Confirm leave').click()
       await expect(button('Preview camera')).toBeVisible()
       await expect(page.locator('video, meter')).toHaveCount(0)
       expect(await page.evaluate(() => window.capturedTracks.map(track => track.readyState)))
@@ -251,6 +257,7 @@ test('repeated calls release live sources and reset host controls without losing
     await expect(page.locator('video, meter:visible')).toHaveCount(0)
     await expect(page.getByRole('alert')).toHaveCount(0)
     await button('Leave').click()
+    await button('Confirm leave').click()
     await expect(button('Preview microphone')).toBeVisible()
     expect(await page.evaluate(() => window.capturedTracks.every(track => track.readyState === 'ended'))).toBe(true)
   } finally {
@@ -362,7 +369,11 @@ test('screen sound starts by default and a muted share waits for unmute before c
     }
     await startScreen(true)
     await expectAudio()
+    await expect(host.locator('figure[data-kind=share] .tile-audio')).toHaveCount(0)
+    const activity = button('Mute stream sound').locator('.audio-activity')
+    await expect.poll(() => activity.evaluate(el => Number(getComputedStyle(el).opacity))).toBeGreaterThan(0.5)
     await button('Mute stream sound').click()
+    await expect(activity).toHaveCount(0)
     await expect.poll(() => guest.evaluate(() => {
       const rows = window.probe()
       return rows.length === 1 && rows[0].rms < 0.0001
@@ -370,6 +381,7 @@ test('screen sound starts by default and a muted share waits for unmute before c
     await expectMovingVideo(guest.locator('video'))
     await button('Unmute stream sound').click()
     await expectAudio()
+    await expect(activity).toHaveCount(1)
     await stopScreen()
     const starts = (await capture()).starts
     await startScreen(false)
@@ -438,10 +450,81 @@ test('simultaneous camera and microphone starts deliver a single live feed in ea
   })
 })
 
+test('camera and microphone toggles preserve the other live feed without renegotiation', async () => {
+  await withPair(async (host, guest) => {
+    const click = (name: string) => host.getByRole('button', {name, exact: true}).click()
+    const camera = guest.locator('figure[aria-label="Alex"] video')
+    // Chromium's fake microphone emits intermittent beeps. Feed the real call
+    // a continuous signal with no connection to the system audio output.
+    const tone = await host.evaluateHandle(async () => {
+      const context = new AudioContext({sampleRate: 48000})
+      const oscillator = context.createOscillator()
+      oscillator.frequency.value = 440
+      const output = context.createMediaStreamDestination()
+      oscillator.connect(output)
+      oscillator.start()
+      await context.resume()
+      const devices = navigator.mediaDevices
+      const capture = devices.getUserMedia.bind(devices)
+      Object.defineProperty(devices, 'getUserMedia', {value: (constraints: MediaStreamConstraints) =>
+        constraints.audio ? Promise.resolve(output.stream) : capture(constraints)})
+      return context
+    })
+    await click('Turn microphone on')
+    await expect.poll(() => guest.evaluate(() => window.probe()[0]?.tones[0] ?? 0), {timeout: 15000}).toBeGreaterThan(0.05)
+    const offers = await host.evaluateHandle(() => {
+      const state = {count: 0}
+      RTCPeerConnection.prototype.createOffer = new Proxy(RTCPeerConnection.prototype.createOffer, {
+        apply(target, receiver, args) {
+          state.count++
+          return Reflect.apply(target, receiver, args)
+        },
+      })
+      return state
+    })
+    const audio = await guest.evaluateHandle(() => {
+      const state = {samples: 0, missing: 0, silent: 0}
+      const timer = setInterval(() => {
+        const [mic] = window.probe()
+        state.samples++
+        if (!mic?.playing) state.missing++
+        else if (mic.rms < 0.001) state.silent++
+      }, 20)
+      return {state, timer}
+    })
+    await click('Turn camera on')
+    await expectMovingVideo(camera)
+    await click('Turn camera off')
+    await expect(camera).toHaveCount(0)
+    await click('Turn camera on')
+    await expectMovingVideo(camera)
+    const result = await audio.evaluate(({state, timer}) => {
+      clearInterval(timer)
+      return state
+    })
+    expect(result.samples).toBeGreaterThan(0)
+    expect(result.missing).toBe(0)
+    expect(result.silent).toBe(0)
+
+    const video = await camera.elementHandle()
+    await click('Mute microphones')
+    await expect.poll(() => guest.evaluate(() => window.probe()[0]?.rms)).toBeLessThan(0.0001)
+    await expectMovingVideo(camera)
+    await click('Unmute microphones')
+    await expect.poll(() => guest.evaluate(() => window.probe()[0]?.rms ?? 0)).toBeGreaterThan(0.001)
+    await expectMovingVideo(camera)
+    expect(await camera.evaluate((current, original) => current === original, video)).toBe(true)
+    expect(await offers.evaluate(state => state.count)).toBe(0)
+    await tone.evaluate(context => context.close())
+  })
+})
+
 test('silent room with independent mixes, recovery and five participants', async () => {
   const soakSeconds = Number(process.env.ROOMTONE_SOAK_SECONDS ?? 0)
   if (!Number.isInteger(soakSeconds) || soakSeconds < 0 || soakSeconds > 7200) throw Error('Invalid soak time')
-  if (soakSeconds) test.setTimeout(150000 + soakSeconds * 1000)
+  // The five-client phase adds four camera encoders per local client.
+  // Budget separately for setup and teardown around the optional soak.
+  test.setTimeout(240000 + soakSeconds * 1000)
   const clients: ElectronApplication[] = []
   const profiles: string[] = []
   async function launch(name: string, invite?: string, preview = false) {
@@ -585,9 +668,11 @@ test('silent room with independent mixes, recovery and five participants', async
     }
     await first.getByRole('button', {name: 'Test return', exact: true}).click()
     await signal(sender, 'Call return', 3)
+    await first.getByRole('button', {name: 'Audio devices', exact: true}).click()
     await first.getByRole('button', {name: 'Turn sound off', exact: true}).click()
     await expect.poll(async () => (await readings(first)).every(item => item.rms === 0)).toBe(true)
     await first.getByRole('button', {name: 'Turn sound on', exact: true}).click()
+    await first.keyboard.press('Escape')
     await signal(first, 'Mic A', 0)
     await openTileAudio(first, 'Alex')
     await channel(first, 'Mic B').getByRole('button', {name: 'Mute', exact: true}).click()
@@ -728,6 +813,9 @@ test('silent room with independent mixes, recovery and five participants', async
     expect(await tryJoin(replacement)).toContain('five participants')
     const participants = [sender, first, second, fourth, fifth]
     for (const page of participants) {
+      // Allow the local renderer to finish WebRTC negotiations while the
+      // five clients are encoding and decoding 20 camera streams.
+      page.setDefaultTimeout(30000)
       // Five local clients encode 20 camera streams. Use the low-bandwidth
       // profile here; the dedicated three-client test checks 720p and 1080p.
       await panel(page, 'Call settings')
@@ -739,6 +827,8 @@ test('silent room with independent mixes, recovery and five participants', async
       await expect(page.locator('figure[data-kind=person] video').first()).toBeVisible()
       await page.getByRole('button', {name: 'Test return', exact: true}).click()
     }
+    await expect(sender.locator('figure[data-kind=person] video')).toHaveCount(5, {timeout: 30000})
+    await expectSources(sender, 4)
     await sender.getByRole('button', {name: 'Test movie', exact: true}).click()
     for (const page of participants) {
       await expect(page.locator('video')).toHaveCount(6, {timeout: 15000})

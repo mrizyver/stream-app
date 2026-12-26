@@ -1,14 +1,14 @@
-import {useEffect, useState} from 'react'
+import {useEffect, useRef, useState} from 'react'
 import {PictureInPicture2, X} from 'lucide-react'
 import {PlaybackPulse} from './share-controls'
-import {IconButton} from './controls'
-import type {PipSnapshot} from './contracts'
+import {DeviceButton, IconButton} from './controls'
+import type {PipMedia, PipSnapshot} from './contracts'
 import type {Call} from './session'
 import './floating-pip.css'
 
 // Only the selected remote camera crosses the window boundary. Keep audio
 // and the shared screen in the call window and stop sampling on hide.
-function sendFrames(track: MediaStreamTrack, snapshot: PipSnapshot, report: (error: unknown) => void) {
+function sendFrames(track: MediaStreamTrack, send: (frame: string) => Promise<void>, report: (error: unknown) => void) {
   const video = document.createElement('video')
   video.muted = true
   video.srcObject = new MediaStream([track])
@@ -26,7 +26,7 @@ function sendFrames(track: MediaStreamTrack, snapshot: PipSnapshot, report: (err
     const height = video.videoHeight * scale
     context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height)
     sending = true
-    void window.desktop.updatePip({...snapshot, frame: canvas.toDataURL('image/jpeg', 0.75)})
+    void send(canvas.toDataURL('image/jpeg', 0.75))
       .catch(error => { if (!closed) report(error) })
       .finally(() => { sending = false })
   }, 100)
@@ -38,14 +38,27 @@ function sendFrames(track: MediaStreamTrack, snapshot: PipSnapshot, report: (err
   }
 }
 
-export function PipControl({call, lastSpeaker}: {call: Call; lastSpeaker: string}) {
+export type PipControls = {media: PipMedia; setMedia: (kind: 'camera' | 'mic', enabled: boolean) => void}
+
+export function PipDevices({media, setMedia}: PipControls) {
+  return <>
+    <DeviceButton kind="camera" active={media.camera} disabled={media.busy} setMedia={setMedia}/>
+    <DeviceButton kind="mic" active={media.mic} disabled={media.busy} setMedia={setMedia}/>
+  </>
+}
+
+export function PipControl({call, lastSpeaker, media, setMedia}: PipControls & {call: Call; lastSpeaker: string}) {
   const [enabled, setEnabled] = useState(true)
   const [visible, setVisible] = useState(false)
-  const notice = call.playbackNotice
-  const speaker = call.participants.get(notice?.peer ?? lastSpeaker) ?? call.participants.values().next().value
+  const notice = call.playbackNotice?.id
+  const speaker = call.participants.get(lastSpeaker) ?? call.participants.values().next().value
   const camera = speaker && [...call.incoming.values()].find(item =>
     item.key.startsWith(speaker.identity + '/') && item.source.kind === 'camera' && !item.muted)?.track
   const name = speaker?.name || (speaker ? 'Guest' : 'Waiting for others')
+  const latest = useRef<PipSnapshot>({name})
+  const {camera: cameraOn, mic, busy} = media
+
+  useEffect(() => window.desktop.onPipMedia(setMedia), [setMedia])
 
   useEffect(() => window.desktop.onPipEvent(event => {
     if (event === 'closed') setEnabled(false)
@@ -59,11 +72,21 @@ export function PipControl({call, lastSpeaker}: {call: Call; lastSpeaker: string
 
   useEffect(() => {
     if (!enabled || !visible) return
-    const snapshot: PipSnapshot = {name, notice: notice?.id}
+    latest.current = {name, notice: latest.current.notice, media: latest.current.media}
     const report = (error: unknown) => { setEnabled(false); call.fail(error) }
-    void window.desktop.updatePip(snapshot).catch(report)
-    if (camera) return sendFrames(camera, snapshot, report)
-  }, [call, enabled, visible, name, notice, camera])
+    void window.desktop.updatePip(latest.current).catch(report)
+    if (camera) return sendFrames(camera, frame => {
+      latest.current = {...latest.current, frame}
+      return window.desktop.updatePip(latest.current)
+    }, report)
+  }, [call, enabled, visible, name, speaker?.identity, camera])
+
+  // Keep the camera running and the last frame visible as the pulse starts and ends.
+  useEffect(() => {
+    if (!enabled || !visible) return
+    latest.current = {...latest.current, notice, media: {camera: cameraOn, mic, busy}}
+    void window.desktop.updatePip(latest.current).catch(error => { setEnabled(false); call.fail(error) })
+  }, [call, enabled, visible, notice, cameraOn, mic, busy])
 
   return <IconButton icon={PictureInPicture2} aria-pressed={enabled}
     label={enabled ? 'Disable picture-in-picture' : 'Enable picture-in-picture'}
@@ -79,6 +102,7 @@ export function FloatingPip() {
     <span data-pip-speaker>{snapshot?.name}</span>
     {snapshot?.notice && <PlaybackPulse key={snapshot.notice}/>}
     <div className="pip-actions">
+      {snapshot?.media && <PipDevices media={snapshot.media} setMedia={window.pip.setMedia}/>}
       <IconButton icon={X} label="Close picture-in-picture" tip="Close" onClick={() => void window.pip.close()}/>
     </div>
   </div>

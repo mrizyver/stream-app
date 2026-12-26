@@ -43,7 +43,7 @@ export function SpeakerPip({name, children}: {name: string; children: ReactNode}
 
   function start(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || drag.current) return
-    if ((event.target as Element).closest('.tile-audio, .audio-menu')) return
+    if ((event.target as Element).closest('.tile-audio, .audio-menu, .pip-actions')) return
     const resizing = !!(event.target as Element).closest('.speaker-resize')
     drag.current = {id: event.pointerId, x: event.clientX, y: event.clientY, box: position(), resizing}
     event.currentTarget.setPointerCapture(event.pointerId)

@@ -13,6 +13,15 @@ export const frameRates = [15, 24, 30, 60] as const
 
 export type VideoPlan = {camera: number; share: number; fps: number}
 
+// Require two CPU-limited samples to reduce encoding work and six healthy
+// samples to restore it. A single slow frame shouldn't change the plan.
+export function encoderLoad(previous: {reduced: boolean; samples: number}, limited: boolean) {
+  if (previous.reduced === limited) return {reduced: limited, samples: 0}
+  const samples = previous.samples + 1
+  if (samples >= (limited ? 2 : 6)) return {reduced: limited, samples: 0}
+  return {reduced: previous.reduced, samples}
+}
+
 export function screenConstraints({share, fps}: VideoSettings): MediaTrackConstraints {
   const width = Math.round(share * 16 / 9)
   return {
@@ -31,9 +40,11 @@ export function bitrate(height: number, fps: number, screen: boolean) {
 // Allocate independently for each viewer. Protect audio first, then the
 // presentation. A slow viewer must never reduce another viewer's resolution.
 export function planVideo(settings: VideoSettings, sharing: boolean, cameras: boolean,
-                          audioTracks: number, available: number): VideoPlan {
-  const {fps} = settings
-  const full = {camera: cameras ? settings.camera : 0, share: sharing ? settings.share : 0, fps}
+                          audioTracks: number, available: number, cpuLimited = false): VideoPlan {
+  const reduce = settings.adaptive && cpuLimited
+  const fps = reduce ? 15 : settings.fps
+  const full = {camera: cameras ? (reduce ? 480 : settings.camera) : 0,
+    share: sharing ? (reduce ? Math.min(720, settings.share) : settings.share) : 0, fps}
   if (!settings.adaptive || !Number.isFinite(available)) return full
   const budget = available - Math.max(300_000, audioTracks * 160_000)
   if (budget < 400_000) return {camera: 0, share: 0, fps: 0}
@@ -48,7 +59,7 @@ export function planVideo(settings: VideoSettings, sharing: boolean, cameras: bo
     }
   }
   const remaining = budget - (share ? bitrate(share, rate, true) : 0)
-  let camera = share && (share < settings.share || rate < fps) ? 0 : full.camera
+  let camera = share && (share < full.share || rate < fps) ? 0 : full.camera
   if (camera && bitrate(camera, rate, false) > remaining) camera = 480
   if (camera && bitrate(camera, rate, false) > remaining) camera = 0
   return {camera, share, fps: camera || share ? rate : 0}

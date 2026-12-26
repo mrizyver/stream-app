@@ -1,5 +1,18 @@
 import {expect, it} from 'vitest'
-import {defaultVideoSettings, planVideo, screenConstraints} from './quality'
+import {defaultVideoSettings, encoderLoad, planVideo, screenConstraints} from './quality'
+
+it('reduces video under sustained encoder load and waits for recovery before restoring it', () => {
+  let load = encoderLoad({reduced: false, samples: 0}, true)
+  expect(load.reduced).toBe(false)
+  load = encoderLoad(load, true)
+  const plan = () => planVideo(defaultVideoSettings, true, true, 2, Infinity, load.reduced)
+  expect(plan()).toEqual({camera: 480, share: 720, fps: 15})
+  for (let i = 0; i < 5; i++) load = encoderLoad(load, false)
+  expect(plan().fps).toBe(15)
+  load = encoderLoad(load, false)
+  expect(plan()).toEqual({camera: 720, share: 1080, fps: 30})
+  expect(planVideo({...defaultVideoSettings, adaptive: false}, true, true, 2, Infinity, true)).toEqual(plan())
+})
 
 it('preserves the presentation before the camera and keeps audio when video cannot fit', () => {
   const plan = (bps: number) => planVideo(defaultVideoSettings, true, true, 3, bps)

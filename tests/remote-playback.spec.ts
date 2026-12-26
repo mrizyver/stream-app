@@ -46,6 +46,7 @@ const test = base.extend<{openClient: OpenClient}>({
           ]}))
           ipcMain.handle('select-screen', () => ({ok: true}))
         })
+        await page.getByLabel('Your name').waitFor()
         await page.evaluate(() => {
           Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
             value: () => navigator.mediaDevices.getUserMedia({video: true}),
@@ -81,7 +82,7 @@ async function setGrant(page: Page, name: string, allow: boolean) {
   await button(tile, 'Playback access').click()
   const popover = page.locator(':popover-open')
   await expect(popover).toBeVisible()
-  await expect(popover).toContainText('macOS may control another active player.')
+  await expect(popover).toContainText('may control another active player.')
   const grant = button(popover, 'Allow playback control for ' + name)
   const revoke = button(popover, 'Revoke playback control for ' + name)
   await (allow ? grant : revoke).click()
@@ -175,8 +176,8 @@ test('playback control starts enabled and follows the selected share from anywhe
     field.focus()
   })
   await checkSpace()
-  await expect(alex.locator('input')).toHaveValue('')
-  await alex.locator('input').evaluate(field => field.remove())
+  await expect(alex.getByRole('textbox')).toHaveValue('')
+  await alex.getByRole('textbox').evaluate(field => field.remove())
   const audio = button(guest.page, 'Stream audio for Alex')
   await audio.focus()
   await checkSpace()
@@ -227,6 +228,7 @@ test('playback control starts enabled and follows the selected share from anywhe
   await checkSpace('play')
   await host.respond('error')
   await checkSpace('error')
+  await alex.hover()
   await button(alex, 'Exit fullscreen').click()
   await expect(guest.page.locator('.stage')).toHaveAttribute('data-layout', 'sidebar')
 
@@ -300,6 +302,7 @@ test('only the presenter requests playback access, and can retry a denial withou
   await expect(control(alex)).toHaveCount(0)
   await pressSpace(guest.page, alex, 'error')
   expect(await host.requests()).toBe(0)
+  await share(host.page, 'You').hover()
   await button(host.page, 'Playback access').click()
   await button(host.page, 'Enable playback control').click()
   await expect(control(alex)).toBeVisible()
@@ -318,6 +321,35 @@ test('only the presenter requests playback access, and can retry a denial withou
   await expect(control(alex)).toHaveCount(0)
   await pressSpace(guest.page, alex, 'error')
   expect(await host.requests()).toBe(1)
+
+  // The presenter can control their own player without granting any viewers access.
+  const own = share(host.page, 'You')
+  await clearFocus(host.page)
+  await pressSpace(host.page, own, 'toggle')
+  expect(await host.requests()).toBe(2)
+  await expect(control(alex)).toHaveCount(0)
+  await expect(button(alex, 'Playback access required')).toBeVisible()
+  await own.dispatchEvent('keydown', {key: ' ', code: 'Space', repeat: true})
+  await host.page.keyboard.press('Shift+Space')
+  await button(host.page, 'Leave').click()
+  await host.page.keyboard.press('Space')
+  await expect(button(host.page, 'Confirm leave')).toHaveCount(0)
+  await expect(own).toBeVisible()
+  expect(await host.requests()).toBe(2)
+
+  await own.hover()
+  await button(own, 'Fullscreen').click()
+  await expect(host.page.locator('.stage')).toHaveAttribute('data-layout', 'fullscreen')
+  await host.respond('pause')
+  await pressSpace(host.page, own, 'pause')
+  expect(await host.requests()).toBe(3)
+  await own.hover()
+  await button(own, 'Exit fullscreen').click()
+  await button(host.page, 'Stop sharing').click()
+  await expect(own).toHaveCount(0)
+  await clearFocus(host.page)
+  await host.page.keyboard.press('Space')
+  expect(await host.requests()).toBe(3)
 })
 
 test('revocation survives room updates, while new shares and late arrivals get fresh playback grants', async ({openClient}) => {
@@ -361,9 +393,20 @@ test('revocation survives room updates, while new shares and late arrivals get f
   await pressSpace(guest.page, alex, 'toggle')
   expect(await host.requests()).toBe(2)
 
+  await button(guest.page, 'Leave').click()
+  await expect(button(guest.page, 'Stay in call')).toBeFocused()
+  await guest.page.keyboard.press('Space')
+  await expect(button(guest.page, 'Confirm leave')).toHaveCount(0)
+  expect(await host.requests()).toBe(2)
+  await button(guest.page, 'Leave').click()
+  await guest.page.keyboard.press('Escape')
+  await expect(button(guest.page, 'Leave')).toBeFocused()
+  await expect(alex).toBeVisible()
+
   await setGrant(host.page, 'Bea', false)
   await expect(control(alex)).toHaveCount(0)
   await button(guest.page, 'Leave').click()
+  await button(guest.page, 'Confirm leave').click()
   await expect(host.page.getByText('connected · 2 people')).toBeVisible()
   await expect(alex).toHaveCount(0)
   await button(guest.page, 'Join room').click()
@@ -374,6 +417,7 @@ test('revocation survives room updates, while new shares and late arrivals get f
   await pressSpace(guest.page, alex, 'toggle')
   expect(await host.requests()).toBe(3)
   await button(host.page, 'Leave').click()
+  await button(host.page, 'Confirm leave').click()
   await expect(alex).toHaveCount(0)
   await expect(alexForChris).toHaveCount(0)
 })
@@ -409,6 +453,53 @@ async function floatPresenter(client: ElectronApplication, minimize = false) {
   return pip
 }
 
+test('picture-in-picture controls change only the local camera and microphone', async ({openClient}) => {
+  const host = await openClient('Alex')
+  const guest = await openClient('Bea', await inviteLink(host.page))
+  await expect(host.page.getByText('connected · 2 people')).toBeVisible()
+  await focusPresenter(host.client)
+  await startSharing(host.page, 'Presentation')
+  const pip = await floatPresenter(host.client)
+  await expect(pip.locator('[data-pip-speaker]')).toHaveText('Bea')
+  const camera = guest.page.locator('figure[aria-label="Alex"] video')
+  const muted = guest.page.locator('figure[aria-label="Alex"]').getByLabel('Microphone off')
+  await expect(button(pip, 'Turn camera on')).toHaveAttribute('aria-pressed', 'false')
+  await expect(button(pip, 'Unmute microphones')).toHaveAttribute('aria-pressed', 'false')
+  if (process.platform === 'darwin') {
+    await pip.mouse.move(10, 10)
+    await expect(pip).toHaveScreenshot('floating-controls.png', {scale: 'css', animations: 'disabled'})
+  }
+  await button(pip, 'Unmute microphones').click()
+  await expect(button(pip, 'Mute microphones')).toBeEnabled()
+  await expect(muted).toHaveCount(0)
+  await button(pip, 'Turn camera on').click()
+  await expect(button(pip, 'Turn camera off')).toBeEnabled()
+  await expect.poll(() => camera.evaluate((video: HTMLVideoElement) => video.videoWidth),
+    {timeout: 15000}).toBeGreaterThan(0)
+  const video = await camera.elementHandle()
+  await button(pip, 'Mute microphones').click()
+  await expect(muted).toBeVisible()
+  await expect(button(pip, 'Unmute microphones')).toBeEnabled()
+  expect(await camera.evaluate((current, original) => current === original, video)).toBe(true)
+  await button(pip, 'Turn camera off').click()
+  await expect(camera).toHaveCount(0)
+  await expect(button(pip, 'Turn camera on')).toBeEnabled()
+  await expect(share(guest.page, 'Alex')).toBeVisible()
+  await focusPresenter(host.client)
+  const own = share(host.page, 'You')
+  await own.hover()
+  await button(own, 'Fullscreen').click()
+  const panel = host.page.locator('.speaker-pip')
+  await panel.hover()
+  await button(panel, 'Turn camera on').click()
+  await expect(camera).toBeVisible()
+  await expect(button(panel, 'Turn camera off')).toBeEnabled()
+  await button(panel, 'Unmute microphones').click()
+  await expect(muted).toHaveCount(0)
+  await expect(button(panel, 'Mute microphones')).toBeEnabled()
+  await expect(own.locator('video').first()).toBeVisible()
+})
+
 test('floating picture-in-picture follows speakers and preserves playback access on window and display shares', async ({openClient}) => {
   const host = await openClient('Alex')
   const invite = await inviteLink(host.page)
@@ -434,21 +525,49 @@ test('floating picture-in-picture follows speakers and preserves playback access
     const camera = document.querySelector('img')
     return !!camera?.naturalWidth && camera.src.startsWith('data:image/jpeg;base64,')
   }), {timeout: 15000}).toBe(true)
-  await expect(pip.locator('img')).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)')
+  await expect(pip.locator('img')).toHaveCSS('transform', 'none')
   await button(other.page, 'Mute microphones').click()
   await expect(speaker).toHaveText('Chris')
 
-  await alex.hover()
+  await focusShare(alex)
   const notice = pip.locator('[data-playback-notice]')
+  const frames = await pip.evaluateHandle(() => {
+    const camera = document.querySelector('img')!
+    const result = {interrupted: false, framesDuringPulse: 0, pulses: 0}
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const added of record.addedNodes) {
+          if (added instanceof HTMLElement && added.matches('[data-playback-notice]')) result.pulses++
+        }
+      }
+      if (!camera.isConnected || document.querySelector('[data-pip-speaker]')?.textContent !== 'Chris') {
+        result.interrupted = true
+      }
+      if (document.querySelector('[data-playback-notice]') && records.some(record => record.target === camera)) {
+        result.framesDuringPulse++
+      }
+    })
+    observer.observe(document.querySelector('.floating-pip')!, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ['src'],
+    })
+    return {result, observer}
+  })
   await Promise.all([
     expect(notice.locator('svg.lucide-play')).toBeVisible(),
-    expect(speaker).toHaveText('Bea'),
-    button(alex, 'Play or pause').click(),
+    expect(notice).toHaveCSS('animation-fill-mode', 'forwards'),
+    guest.page.keyboard.press('Space'),
   ])
   await expect(notice).toHaveCount(0)
+  const playback = await frames.evaluate(({result, observer}) => {
+    observer.disconnect()
+    return result
+  })
+  expect(playback.interrupted).toBe(false)
+  expect(playback.pulses).toBe(1)
+  expect(playback.framesDuringPulse).toBeGreaterThan(0)
   await expect(speaker).toHaveText('Chris')
   expect(await host.requests()).toBe(1)
-  await expect(pip.getByRole('button')).toHaveCount(1)
+  await expect(pip.getByRole('button')).toHaveCount(3)
   await expect(control(alex)).toBeVisible()
   await expect(control(alexForChris)).toBeVisible()
 
@@ -459,7 +578,7 @@ test('floating picture-in-picture follows speakers and preserves playback access
   await button(host.page, 'Enable picture-in-picture').click()
   await expect(button(host.page, 'Disable picture-in-picture')).toBeVisible()
   const reopened = await floatPresenter(host.client)
-  await expect(reopened.getByRole('button')).toHaveCount(1)
+  await expect(reopened.getByRole('button')).toHaveCount(3)
   await expect(control(alex)).toBeVisible()
   await expect(control(alexForChris)).toBeVisible()
   await focusPresenter(host.client)

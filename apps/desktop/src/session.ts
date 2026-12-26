@@ -132,8 +132,16 @@ export class Call {
       if (this.requestingPlayback === share) this.requestingPlayback = undefined
     }
   }
-  canControlPlayback(owner: string, share: string) { return this.playback.canControl(owner, share) }
-  togglePlayback(owner: string, share: string) { return this.playback.toggle(owner, share) }
+  canControlPlayback(owner: string, share: string) {
+    if (owner !== this.identity) return this.playback.canControl(owner, share)
+    const entry = this.outgoing.get(share)
+    return this.supportsPlayback && entry?.source.kind === 'share' && entry.track.readyState === 'live'
+  }
+  togglePlayback(owner: string, share: string) {
+    if (owner !== this.identity) return this.playback.toggle(owner, share)
+    if (!this.canControlPlayback(owner, share)) return Promise.reject(Error('Playback control unavailable.'))
+    return this.playback.toggleLocal()
+  }
   get videoSettings() { return this.preferences.videoSettings }
   get videoStatus() {
     const peers = [...(this.mesh?.peers.values() ?? [])]
@@ -250,10 +258,15 @@ export class Call {
       this.updatePlayback(incoming)
     }
     this.incoming.set(incoming.key, incoming)
+    window.desktop.logEvent?.('source', 'received ' + incoming.source.kind)
   }
 
   setOutputs(devices: Device[]) {
-    this.devices = devices.map(device => device.id)
+    const ids = devices.map(device => device.id)
+    if (this.devices.join('/') !== ids.join('/')) {
+      window.desktop.logEvent?.('source', 'available audio outputs ' + devices.length)
+    }
+    this.devices = ids
     this.failedOutputs.clear()
     this.updateOutputs()
   }
@@ -266,7 +279,9 @@ export class Call {
 
   private updateOutputs() {
     const available = this.devices.filter(id => !this.failedOutputs.has(id))
-    this.output = availableChoice(this.preferences.history.output, available, '')
+    const output = availableChoice(this.preferences.history.output, available, '')
+    if (output !== this.output) window.desktop.logEvent?.('source', output ? 'selected audio output' : 'system default output')
+    this.output = output
     for (const incoming of this.incoming.values()) this.updatePlayback(incoming)
     this.changed()
   }
@@ -306,7 +321,9 @@ export class Call {
       throw Error('Source is no longer available.')
     }
     const audio = track.kind === 'audio' ? new AudioInput(this.context, track) : undefined
-    if (input && audio) audio.gain.gain.value = this.preferences.gain(source.kind === 'app' ? 'app:' + source.label : input)
+    if (input && audio && !source.pair) {
+      audio.gain.gain.value = this.preferences.gain(source.kind === 'app' ? 'app:' + source.label : input)
+    }
     const entry: Outgoing = {
       source, track: audio?.track ?? track, input, audio, muted: source.kind === 'system',
       stop: () => {
@@ -318,9 +335,12 @@ export class Call {
     }
     if (entry.muted || (source.kind === 'mic' && this.microphonesMuted)) entry.track.enabled = false
     this.outgoing.set(source.id, entry)
+    window.desktop.logEvent?.('source', source.kind + ' published')
     track.onended = () => {
-      if (source.kind === 'mic' && input) void this.recoverMic(source.id, track)
-      else this.remove(source.id)
+      window.desktop.logEvent?.('source', source.kind + ' track ended')
+      if (source.kind === 'mic' && input) return void this.recoverMic(source.id, track)
+      this.remove(source.id)
+      if (source.kind === 'share') this.fail('Screen capture ended. Share again or choose Entire screen if the window closes.')
     }
     this.changed()
     try {
@@ -375,10 +395,21 @@ export class Call {
       }
       const source: Source = {id, kind, label: kind === 'share' ? 'Screen share' : device.label}
       let track: MediaStreamTrack
+      let stop: (() => void) | undefined
       if (kind === 'share') {
         await window.desktop.selectScreen(device.id)
-        const stream = await navigator.mediaDevices.getDisplayMedia({video: screenConstraints(this.videoSettings), audio: false})
-        track = stream.getVideoTracks()[0]
+        const endScreen = () => void window.desktop.endScreen().catch(error => this.fail(error))
+        try {
+          const stream = await navigator.mediaDevices.getDisplayMedia({video: screenConstraints(this.videoSettings), audio: false})
+          track = stream.getVideoTracks()[0]
+        } catch (error) {
+          endScreen()
+          throw error
+        }
+        stop = () => {
+          track.stop()
+          endScreen()
+        }
         track.contentHint = 'motion'
         source.pair = id
         source.label = device.label
@@ -387,7 +418,8 @@ export class Call {
         source.label = track.label || device.label
       }
       if (generation !== this.captureGeneration || this.closed) {
-        track.stop()
+        if (stop) stop()
+        else track.stop()
         return
       }
       const actualId = track.getSettings().deviceId
@@ -396,9 +428,11 @@ export class Call {
         track.stop()
         throw Error('This microphone is already active.')
       }
-      await this.publish(source, track, undefined, input)
+      await this.publish(source, track, stop, input)
       if (kind === 'share' && this.outgoing.has(id)) {
-        await Promise.all([this.addStreamSound(id, shareSound), allowPlayback && this.enablePlayback(id)])
+        // A slow player lookup must not keep the share picker open.
+        if (allowPlayback) void this.enablePlayback(id)
+        await this.addStreamSound(id, shareSound)
       }
     } finally {
       this.starting.delete(pending)
@@ -433,10 +467,12 @@ export class Call {
       // Only replace an active microphone whose device has actually disappeared.
       // Loss of permission or an intentional stop must not reopen a microphone.
       if (previous === 'default' || devices.some(item => item.deviceId === previous)) {
+        window.desktop.logEvent?.('source', previous === 'default' ? 'default mic ended' : 'ended mic still listed')
         this.remove(id)
         return
       }
       const history = this.preferences.history.mic.filter(value => value !== previous)
+      window.desktop.logEvent?.('source', 'mic disconnected, trying fallback')
       await this.switchMic(id, selectedInput(devices, 'mic', history), false)
     } catch (error) {
       if (this.outgoing.get(id) === entry && entry.audio.capture === ended) {
@@ -475,7 +511,7 @@ export class Call {
 
   setGain(id: string, value: number) {
     const entry = this.outgoing.get(id)
-    if (!entry?.audio) return
+    if (!entry?.audio || entry.source.pair) return
     entry.audio.gain.gain.value = value
     if (entry.input) this.preferences.setGain(entry.source.kind === 'app' ? 'app:' + entry.source.label : entry.input, value)
     this.changed()
@@ -529,12 +565,14 @@ export class Call {
       }
     }
     entry.muted = !entry.muted
+    window.desktop.logEvent?.('source', entry.source.kind + (entry.muted ? ' muted' : ' unmuted'))
     await this.applyMute(entry)
     this.changed()
   }
 
   async muteMicrophones() {
     this.microphonesMuted = !this.microphonesMuted
+    window.desktop.logEvent?.('source', this.microphonesMuted ? 'microphone muted' : 'microphone unmuted')
     await Promise.all([...this.outgoing.values()].filter(entry => entry.source.kind === 'mic')
       .map(entry => this.applyMute(entry)))
     this.changed()
@@ -554,6 +592,7 @@ export class Call {
     const entry = this.outgoing.get(id)
     if (!entry) return
     this.outgoing.delete(id)
+    window.desktop.logEvent?.('source', entry.source.kind + ' removed')
     if (this.playbackNotice?.share === id) this.playbackNotice = undefined
     if (entry.source.kind === 'share') {
       this.playbackShare = undefined
@@ -575,6 +614,7 @@ export class Call {
   close() {
     if (this.closed) return
     this.closed = true
+    window.desktop.logEvent?.('connection', 'left')
     clearTimeout(this.noticeTimer)
     this.playbackNotice = undefined
     this.playback.sync()

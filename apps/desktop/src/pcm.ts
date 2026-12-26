@@ -38,7 +38,6 @@ export async function createPCM(context: AudioContext, onError?: (message: strin
     if (bytes.byteLength > remaining) bytes = bytes.slice(-remaining)
     if (onSignal && new Float32Array(bytes).some(sample => Number.isFinite(sample) && sample !== 0)) {
       onSignal()
-      onSignal = undefined
     }
     queued += bytes.byteLength
     node.port.postMessage(bytes, [bytes])
@@ -64,22 +63,51 @@ export async function captureAudio(
   onSilence?: () => void,
 ) {
   let waitingForSignal = !!onSilence
-  const pcm = await createPCM(context, fail, () => { waitingForSignal = false })
   let stopped = false
   let lastSample = performance.now()
   const started = lastSample
+  let lastSignal = started
+  let activity: 'waiting' | 'silent' | 'signal' = 'waiting'
+  const pcm = await createPCM(context, fail, () => {
+    waitingForSignal = false
+    if (target !== 'system') return
+    lastSignal = performance.now()
+    if (activity !== 'signal') window.desktop.logEvent?.('source', 'stream audio signal detected')
+    activity = 'signal'
+  })
+  const tabAudio = target === 'system' && window.desktop.tabAudio
+  let awaitingTab = tabAudio
+  let stalled = false
   // Only warn during startup. Pausing a player should keep its source live.
   const watchdog = setInterval(() => {
     const now = performance.now()
-    if (now - lastSample >= 5000) {
-      fail('No audio samples received. Check playback and audio capture permissions.')
+    if (awaitingTab && now - started >= 90000) {
+      fail('Tab audio timed out. Unmute the stream and select a tab in Chrome or Edge.')
+    } else if (!awaitingTab && now - lastSample >= 5000) {
+      // A busy browser can pause delivery while its tab and audio track stay live.
+      // Preserve the existing capture and receiver mix during a short stall.
+      if (!tabAudio) return fail('No audio samples received. Check playback and audio capture permissions.')
+      if (!stalled) {
+        stalled = true
+        window.desktop.logEvent?.('source', 'tab audio stalled')
+      }
+      if (now - lastSample >= 20000) fail('Tab audio stopped responding. Unmute stream sound to select the tab again.')
     } else if (waitingForSignal && now - started >= 5000) {
       waitingForSignal = false
       onSilence?.()
+    } else if (target === 'system' && !awaitingTab && now - lastSignal >= 5000 && activity !== 'silent') {
+      activity = 'silent'
+      window.desktop.logEvent?.('source', 'stream audio silent for 5 seconds')
     }
   }, 1000)
   const unsubscribe = window.desktop.onSamples((source, bytes) => {
     if (source !== id || !bytes.byteLength) return
+    if (stalled) {
+      stalled = false
+      window.desktop.logEvent?.('source', 'tab audio resumed after ' + Math.round(performance.now() - lastSample) + ' ms')
+    }
+    if (awaitingTab) lastSignal = performance.now()
+    awaitingTab = false
     lastSample = performance.now()
     pcm.push(bytes)
   })

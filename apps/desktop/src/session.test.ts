@@ -50,7 +50,8 @@ function setup() {
   const getDisplayMedia = vi.fn<() => Promise<MediaStream>>()
   vi.stubGlobal('navigator', {mediaDevices: {enumerateDevices, getDisplayMedia}})
   const selectScreen = vi.fn().mockResolvedValue(undefined)
-  vi.stubGlobal('window', {desktop: {selectScreen}})
+  const endScreen = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('window', {desktop: {selectScreen, endScreen}})
   const preferences = new Preferences({getItem: () => null, setItem: vi.fn()} as unknown as Storage)
   const report = vi.fn()
   const call = new Call(vi.fn(), report, preferences)
@@ -59,7 +60,7 @@ function setup() {
   const unpublish = vi.spyOn(call.room.localParticipant, 'unpublishTrack').mockResolvedValue(undefined)
   const disconnect = vi.spyOn(call.room, 'disconnect').mockResolvedValue(undefined)
   return {call, preferences, publication, publish, unpublish, disconnect, context, enumerateDevices, report,
-    selectScreen, getDisplayMedia}
+    selectScreen, endScreen, getDisplayMedia}
 }
 
 afterEach(() => {
@@ -92,7 +93,8 @@ it('does not request new media after the call closes', async () => {
 })
 
 it('keeps a second screen selection from replacing one that is still starting', async () => {
-  const {call, selectScreen, getDisplayMedia, publish} = setup()
+  const {call, selectScreen, endScreen, getDisplayMedia, publish, preferences} = setup()
+  preferences.setGain('system', 0)
   const waiting = deferred<MediaStream>()
   getDisplayMedia.mockReturnValueOnce(waiting.promise).mockResolvedValueOnce({
     getVideoTracks: () => [track('video', 'second')],
@@ -106,11 +108,37 @@ it('keeps a second screen selection from replacing one that is still starting', 
   expect(publish).toHaveBeenCalledTimes(2)
   const [share, sound] = [...call.outgoing.values()]
   expect(sound.source).toMatchObject({kind: 'system', pair: share.source.id})
+  expect(sound.audio?.gain.gain.value).toBe(1)
   expect(sound.muted).toBe(true)
   expect(sound.track.enabled).toBe(false)
   expect(captureAudio).not.toHaveBeenCalled()
+  expect(endScreen).not.toHaveBeenCalled()
   call.remove(share.source.id)
+  expect(endScreen).toHaveBeenCalledOnce()
   expect(call.outgoing.size).toBe(0)
+  call.close()
+})
+
+it('releases screen authorization if display capture fails after selection', async () => {
+  const {call, getDisplayMedia, endScreen} = setup()
+  getDisplayMedia.mockRejectedValueOnce(Error('Screen unavailable'))
+  await expect(call.add('share', device('first'))).rejects.toThrow('Screen unavailable')
+  expect(endScreen).toHaveBeenCalledOnce()
+  call.close()
+})
+
+it('cleans up the paired sound when the browser ends a share and lets the user share again', async () => {
+  const {call, getDisplayMedia, endScreen, report} = setup()
+  const screen = track('video', 'screen')
+  getDisplayMedia.mockResolvedValueOnce({getVideoTracks: () => [screen]} as unknown as MediaStream)
+  await call.add('share', device('first'), undefined, false, false)
+  screen.onended?.(new Event('ended'))
+  expect(call.outgoing.size).toBe(0)
+  expect(endScreen).toHaveBeenCalledOnce()
+  expect(report).toHaveBeenCalledWith(expect.stringContaining('Screen capture ended'))
+  getDisplayMedia.mockResolvedValueOnce({getVideoTracks: () => [track('video', 'next')]} as unknown as MediaStream)
+  await call.add('share', device('next'), undefined, false, false)
+  expect(call.outgoing.size).toBe(2)
   call.close()
 })
 

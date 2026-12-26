@@ -1,5 +1,5 @@
 import {decodeSource, encodeSource, type Source} from './contracts'
-import {bitrate, planVideo, type VideoPlan, type VideoSettings} from './quality'
+import {bitrate, encoderLoad, planVideo, type VideoPlan, type VideoSettings} from './quality'
 
 export type Participant = {identity: string; name: string}
 export type Publication = {source: Source; track: MediaStreamTrack; muted: boolean}
@@ -11,6 +11,9 @@ type Signal = {
   sources?: Metadata[]
 }
 
+// Labels are local to this launch and carry no participant or room identity.
+let peerNumber = 0
+
 // The receiver must request stereo Opus for application audio. Keep microphone
 // and application tracks independent even when they share the same connection.
 function stereo(sdp: string) {
@@ -21,7 +24,11 @@ function stereo(sdp: string) {
 export class Peer {
   readonly connection: RTCPeerConnection
   readonly incoming = new Map<string, RemoteSource>()
+  private readonly logNumber = ++peerNumber
+  private path = ''
+  private inbound = new Map<string, {bytes: number; unchanged: number}>()
   private readonly senders = new Map<Publication, RTCRtpSender>()
+  private readonly devices: Record<'camera' | 'mic', RTCRtpSender>
   private readonly streams = new Map<string, MediaStream>()
   private readonly received = new Map<string, RTCRtpReceiver>()
   private readonly delays = new Map<RTCRtpReceiver, number>()
@@ -34,6 +41,7 @@ export class Peer {
   private estimate = Infinity
   private override: number | null = null
   private samples = 0
+  private load = {reduced: false, samples: 0}
   private constrained = 0
   private recovery = 0
   private lastChange = 0
@@ -50,6 +58,12 @@ export class Peer {
       bundlePolicy: 'max-bundle',
     })
     const pc = this.connection
+    // Negotiate personal media once. Replacing a device's track then leaves
+    // the other sender and its receiver graph out of subsequent SDP exchanges.
+    this.devices = {
+      camera: pc.addTransceiver('video', {direction: 'sendrecv'}).sender,
+      mic: pc.addTransceiver('audio', {direction: 'sendrecv'}).sender,
+    }
     pc.onicecandidate = event => {
       if (event.candidate && !this.closed) this.send({candidate: event.candidate.toJSON()})
     }
@@ -64,15 +78,22 @@ export class Peer {
     }
     pc.onconnectionstatechange = () => {
       if (this.closed) return
+      this.log(pc.connectionState)
       if (pc.connectionState === 'connected') {
         this.disconnectedAt = 0
         this.restarts = 0
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        this.path = ''
+        this.inbound.clear()
         this.disconnectedAt ||= performance.now()
       }
       this.changed()
     }
     this.timer = setInterval(() => this.queue(() => this.sample()), 2000)
+  }
+
+  private log(detail: string) {
+    globalThis.window?.desktop?.logEvent?.('connection', 'peer ' + this.logNumber + ' ' + detail)
   }
 
   private queue(action: () => Promise<void>) {
@@ -216,6 +237,18 @@ export class Peer {
   }
 
   publish(entry: Publication) {
+    const kind = entry.source.kind
+    if (kind === 'camera' || kind === 'mic') {
+      const sender = this.devices[kind]
+      if (![...this.senders.values()].includes(sender)) {
+        this.senders.set(entry, sender)
+        return this.queue(async () => {
+          if (this.senders.get(entry) !== sender) return
+          await sender.replaceTrack(entry.track)
+          await this.applyPlan()
+        })
+      }
+    }
     const group = this.group(entry)
     let stream = this.streams.get(group)
     if (!stream) {
@@ -223,7 +256,8 @@ export class Peer {
       this.streams.set(group, stream)
     }
     stream.addTrack(entry.track)
-    const sender = this.connection.addTrack(entry.track, stream)
+    // addTrack can reuse an empty device slot before its first negotiation.
+    const sender = this.connection.addTransceiver(entry.track, {streams: [stream]}).sender
     this.senders.set(entry, sender)
     return this.refresh()
   }
@@ -232,6 +266,13 @@ export class Peer {
     const sender = this.senders.get(entry)
     if (!sender || this.closed) return
     this.senders.delete(entry)
+    if (sender === this.devices.camera || sender === this.devices.mic) {
+      void this.queue(async () => {
+        await sender.replaceTrack(null)
+        await this.applyPlan()
+      })
+      return
+    }
     this.connection.removeTrack(sender)
     const group = this.group(entry)
     const stream = this.streams.get(group)
@@ -255,7 +296,7 @@ export class Peer {
     const sharing = entries.some(entry => entry.source.kind === 'share')
     const camera = entries.some(entry => entry.source.kind === 'camera')
     const audio = entries.filter(entry => entry.track.kind === 'audio').length
-    const plan = planVideo(settings, sharing, camera, audio, this.override ?? this.estimate)
+    const plan = planVideo(settings, sharing, camera, audio, this.override ?? this.estimate, this.load.reduced)
     const changed = JSON.stringify(plan) !== JSON.stringify(this.plan)
     for (const [entry, sender] of this.senders) {
       if (this.closed || this.senders.get(entry) !== sender) continue
@@ -295,25 +336,69 @@ export class Peer {
     if (changed) this.changed()
   }
 
+  private diagnose(stats: RTCStatsReport) {
+    const next = new Map<string, {bytes: number; unchanged: number}>()
+    stats.forEach(report => {
+      if (report.type === 'transport' && report.selectedCandidatePairId) {
+        const pair = stats.get(report.selectedCandidatePairId)
+        if (!pair) return
+        const local = stats.get(pair.localCandidateId)
+        const remote = stats.get(pair.remoteCandidateId)
+        const path = [local?.candidateType, remote?.candidateType, local?.protocol].map(value =>
+          ['host', 'srflx', 'prflx', 'relay', 'udp', 'tcp'].includes(value) ? value : 'unknown').join(' ')
+        if (path !== this.path) {
+          this.path = path
+          this.log('ICE path ' + path)
+        }
+      }
+      if (report.type !== 'inbound-rtp' || typeof report.bytesReceived !== 'number') return
+      const receiver = this.received.get(report.mid)
+      const entry = [...this.incoming.values()].find(item => item.receiver === receiver)
+      if (!entry || entry.muted) return
+      const previous = this.inbound.get(report.id)
+      const bytes = report.bytesReceived
+      // Only flag a previously flowing, active track after three unchanged samples.
+      const unchanged = previous && bytes > 0 && bytes === previous.bytes ? previous.unchanged + 1 : 0
+      if (unchanged === 3) this.log(entry.source.kind + ' inbound RTP unchanged for three samples')
+      if (previous && previous.unchanged >= 3 && bytes > previous.bytes) {
+        this.log(entry.source.kind + ' inbound RTP resumed')
+      }
+      next.set(report.id, {bytes, unchanged})
+    })
+    this.inbound = next
+  }
+
   private async sample() {
     const pc = this.connection
     if (this.disconnectedAt && performance.now() - this.disconnectedAt > 4000) {
-      if (this.restarts++ === 0) pc.restartIce()
-      else if (this.restarts === 4) this.fail(Error('Direct connection failed. Try another network.'))
+      if (this.restarts++ === 0) {
+        this.log('ICE restart')
+        pc.restartIce()
+      } else if (this.restarts === 4) this.fail(Error('Direct connection failed. Try another network.'))
     }
     if (pc.connectionState !== 'connected') return
     const stats = await pc.getStats()
+    this.diagnose(stats)
     this.align(stats)
     if (this.override !== null || !this.settings().adaptive) return
     let available: number | undefined
     let limited = false
+    let cpuLimited = false
     stats.forEach(report => {
       if (report.type === 'transport' && report.selectedCandidatePairId) {
         available = stats.get(report.selectedCandidatePairId)?.availableOutgoingBitrate
       }
       if (report.type === 'outbound-rtp' && report.qualityLimitationReason === 'bandwidth') limited = true
+      if (report.type === 'outbound-rtp' && report.qualityLimitationReason === 'cpu') cpuLimited = true
     })
-    if (available === undefined || !this.senders.size) return
+    if (!this.senders.size) return
+    const reduced = this.load.reduced
+    this.load = encoderLoad(this.load, cpuLimited)
+    if (reduced !== this.load.reduced) {
+      this.log(reduced ? 'encoder CPU recovered' : 'encoder CPU limited, reducing video quality')
+      await this.applyPlan()
+    }
+    if (available === undefined) return
     // Allow congestion control to ramp up. Require sustained improvement
     // before restoring video, and probe periodically after a full pause.
     if (++this.samples < 3 && !limited) return

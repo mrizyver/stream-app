@@ -44,7 +44,7 @@ vi.doMock('electron', () => ({
   ipcRenderer: {
     on: ipc.on.bind(ipc), removeListener: ipc.removeListener.bind(ipc),
     send: (channel: string) => ipc.emit(channel, windows.at(-1)!.sender),
-    invoke: async (channel: string) => handlers.get(channel)!(windows.at(-1)!.sender),
+    invoke: async (channel: string, ...args: unknown[]) => handlers.get(channel)!(windows.at(-1)!.sender, ...args),
   },
   contextBridge: {exposeInMainWorld: (name: string, value: PipBridge) => {
     expect(name).toBe('pip')
@@ -114,8 +114,33 @@ it('forwards only validated snapshots and sends the current one on attach', () =
   unsubscribe()
   ipc.emit('pip-snapshot', {}, preview)
   expect(callback).toHaveBeenCalledExactlyOnceWith(preview)
-  expect(Object.keys(pip).sort()).toEqual(['close', 'onSnapshot'])
+  expect(Object.keys(pip).sort()).toEqual(['close', 'onSnapshot', 'setMedia'])
   expect(handlers.has('pip-revoke')).toBe(false)
+})
+
+it('only forwards a valid local media change from the visible floating panel', async () => {
+  main.focused = false
+  controller.setEnabled(true)
+  const [window] = windows
+  window.emit('ready-to-show')
+  ipc.emit('pip-ready', window.sender)
+  const media = {camera: false, mic: true, busy: false}
+  controller.update({...preview, media})
+  const change = handlers.get('pip-media')!
+  change(main.sender, 'camera', true)
+  change(window.sender, 'screen', true)
+  change(window.sender, 'mic', 'false')
+  change(window.sender, 'camera', true, 'extra')
+  await pip.setMedia('mic', true)
+  expect(main.webContents.send).toHaveBeenCalledOnce()
+  await pip.setMedia('camera', true)
+  expect(main.webContents.send).toHaveBeenLastCalledWith('pip-media', 'camera', true)
+  controller.update({...preview, media: {...media, busy: true}})
+  await pip.setMedia('mic', false)
+  expect(main.webContents.send).toHaveBeenCalledTimes(2)
+  await pip.close()
+  change(window.sender, 'mic', false)
+  expect(main.webContents.send).toHaveBeenLastCalledWith('pip-event', 'hidden')
 })
 
 it('isolates controls from foreign or stale frames and suppresses manual reopen', async () => {

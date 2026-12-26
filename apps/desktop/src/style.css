@@ -106,6 +106,20 @@ aside .row h3 { margin-right: auto }
 .panel-actions { justify-content: flex-end; gap: 5px }
 .call-bar button { border-radius: 50%; width: 40px; height: 40px }
 .call-bar button::after { top: auto; bottom: calc(100% + 8px) }
+.audio-activity {
+  --level: 0;
+  position: absolute;
+  inset: -2px;
+  border: 2px solid #65dfbb;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: clamp(0, calc(var(--level) * 3), 1);
+  transform: scale(calc(1 + var(--level) * .14));
+  transition: opacity 100ms, transform 100ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .audio-activity { transform: none; transition: none }
+}
 .room-info button, .panel-actions > button { border: 0; background: transparent }
 .room-info button:hover, .panel-actions > button:hover { background: #232933 }
 .panel-actions button[aria-expanded=true], .call-bar button[aria-pressed=true] {
@@ -114,15 +128,15 @@ aside .row h3 { margin-right: auto }
   border-color: #664534;
 }
 .device-pair { display: flex; align-items: center; gap: 2px }
-.device-pair > button[aria-pressed=false], .controls > button[aria-pressed=false]:nth-child(3) {
+.device-pair > button[aria-pressed=false], .output-choice button[aria-pressed=false] {
   color: #ffaba2; background: #372526; border-color: #5e3d40
 }
-.device-pair > button[aria-pressed=true], .controls > button[aria-pressed=true]:nth-child(3) {
+.device-pair > button[aria-pressed=true], .output-choice button[aria-pressed=true] {
   background: #26303b; color: #f5f8ff; border-color: #364252
 }
 .controls .device-arrow { width: 24px; height: 34px; background: transparent; border: 0 }
 .device-arrow svg { width: 16px; height: 16px }
-.device-arrow:is(:hover, :popover-open), .device-arrow:has(+ :popover-open) { background: #232933; color: var(--accent) }
+.device-arrow:hover, .device-arrow:has(+ :popover-open) { background: #232933; color: var(--accent) }
 .device-menu, .audio-menu {
   position: fixed; inset: auto; margin: 0;
   width: min(300px, 90vw); max-height: 75vh;
@@ -131,14 +145,25 @@ aside .row h3 { margin-right: auto }
   position-area: top; position-try-fallbacks: flip-block;
   margin-bottom: 8px;
 }
-.device-menu label + label { margin-top: 12px }
+.output-choice { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px }
+.output-choice label { flex: 1; min-width: 0 }
 .device-menu select { font-size: 13px; padding: 7px 9px }
 .device-menu button { margin-top: 10px }
+.device-menu .output-choice button { width: 34px; height: 34px; margin: 0 }
 .audio-menu { position-area: top span-left; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline }
 .audio-menu .channel:last-child { margin-bottom: 0 }
 .controls button::after { left: 50%; right: auto; transform: translateX(-50%) }
-.controls .leave { background: #ca4e48; color: white; width: 52px; border-radius: 22px; border: 0; margin-left: 6px }
-.controls .leave:hover { background: #e25d55 }
+button.leave { background: #ca4e48; color: white; width: 52px; border-radius: 22px; border: 0; margin-left: 6px }
+button.leave:hover { background: #e25d55 }
+.leave-confirmation {
+  color: inherit; background: #1b2028; border: 1px solid var(--line); border-radius: 15px;
+  padding: 22px 24px 38px; width: min(320px, 90vw);
+}
+.leave-confirmation[open] { display: flex; align-items: center; gap: 10px }
+.leave-confirmation::backdrop { background: #080b10b8 }
+.leave-confirmation h2 { margin-right: auto }
+.leave-confirmation button { border-radius: 22px; margin: 0 }
+.leave-confirmation button::after { right: 50%; transform: translateX(50%) }
 #layouts {
   position: fixed;
   inset: auto 16px 66px auto;
@@ -157,7 +182,7 @@ aside .heading button::after { top: calc(100% + 6px); bottom: auto }
 .channel button::after { left: 0; right: auto; top: auto; bottom: calc(100% + 6px) }
 .channel, .preview-control { position: relative }
 .preview-video { width: 100%; height: 100%; object-fit: contain }
-.preview-video, .stage [data-kind="person"] video, .floating-pip img { transform: scaleX(-1) }
+.preview-video, .stage [data-local="true"] video { transform: scaleX(-1) }
 .heading { justify-content: space-between; margin-bottom: 16px }
 h2 { font-size: 17px }
 h3 { font-size: 15px; overflow-wrap: anywhere }

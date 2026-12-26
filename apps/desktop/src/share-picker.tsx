@@ -20,7 +20,8 @@ export function SharePicker({call, onClose, report}: {
   const [starting, setStarting] = useState(false)
   const [allowPlayback, setAllowPlayback] = useState(true)
   const {preferences} = call
-  const [shareSound, setShareSound] = useState(preferences.shareSound)
+  const supportsSound = window.desktop.platform === 'darwin' || window.desktop.tabAudio || window.desktop.testMode
+  const [shareSound, setShareSound] = useState(supportsSound && preferences.shareSound)
   const selected = screens.find(screen => screen.id === screenId)
 
   const refresh = useCallback(async () => {
@@ -58,8 +59,10 @@ export function SharePicker({call, onClose, report}: {
     try {
       await call.add('share', selected, undefined, allowPlayback, shareSound)
       if (current !== request.current) return
-      preferences.shareSound = shareSound
-      preferences.save()
+      if (supportsSound) {
+        preferences.shareSound = shareSound
+        preferences.save()
+      }
       if (selected.id.startsWith('screen:')) preferences.choose('screen', selected.id)
     } catch (error) {
       if (current !== request.current) return
@@ -89,16 +92,20 @@ export function SharePicker({call, onClose, report}: {
     </div>
     <div className="share-footer">
       <div className="share-options">
-      <label className="playback-consent">
-        <input type="checkbox" checked={shareSound} disabled={starting} onChange={event => setShareSound(event.target.checked)}/>
-        <span>Share sound</span>
-      </label>
-      {call.supportsPlayback && <label className="playback-consent">
-        <input type="checkbox" checked={allowPlayback} disabled={starting} onChange={event => setAllowPlayback(event.target.checked)}/>
-        <span>Allow viewers to play or pause
-          <small>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.</small>
-        </span>
-      </label>}
+        <label className="playback-consent">
+          <input type="checkbox" aria-label="Share sound" checked={shareSound} disabled={starting || !supportsSound}
+            onChange={event => setShareSound(event.target.checked)}/>
+          <span>Share sound
+            {window.desktop.tabAudio && <small>Choose the playing tab in Chrome or Edge after sharing starts.</small>}
+            {!supportsSound && <small>Unavailable on this computer</small>}
+          </span>
+        </label>
+        {call.supportsPlayback && <label className="playback-consent">
+          <input type="checkbox" checked={allowPlayback} disabled={starting} onChange={event => setAllowPlayback(event.target.checked)}/>
+          <span>Allow viewers to play or pause
+            <small>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.</small>
+          </span>
+        </label>}
       </div>
       <button type="button" className="primary" disabled={!selected || loading || starting} onClick={start}>
         {starting ? 'Starting…' : 'Start sharing'}

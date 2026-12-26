@@ -33,6 +33,7 @@ export function TileAudio({call, outputs, owner, name, shareId}: {
 }) {
   const id = useId()
   const mine = owner === call.identity
+  if (mine && shareId) return null
   const label = (shareId ? 'Stream audio for ' : 'Audio for ') + name
   const belongs = (source: {kind: string; pair?: string}) => shareId
     ? source.pair === shareId && (source.kind === 'app' || source.kind === 'system')
@@ -44,7 +45,7 @@ export function TileAudio({call, outputs, owner, name, shareId}: {
   return <>
     <IconButton className="tile-audio" icon={Ellipsis} label={label} tip="Audio" popoverTarget={id}/>
     <div id={id} popover="auto" className="audio-menu" role="group" aria-label={label}>
-      <h3>{shareId ? 'Stream sound' : name}</h3>
+      <h3>{name}</h3>
       {incoming.map(({key, source, muted, playback}) => {
         const mix = call.mixes.get(key) ?? defaultMix
         return <div className="channel" key={key} data-source={source.label}>
@@ -67,9 +68,9 @@ export function TileAudio({call, outputs, owner, name, shareId}: {
       {outgoing.map(({source, audio, muted, publication}) => <div key={source.id} className="channel" data-sending={source.label}>
         <div className="row"><strong>{source.label}</strong><Meter meter={audio!.meter}/></div>
         <div className="row">
-          <IconButton icon={soundIcon(muted ? 0 : audio!.gain.gain.value)}
+          {source.kind === 'mic' && <IconButton icon={soundIcon(muted ? 0 : audio!.gain.gain.value)}
             label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted} disabled={!publication}
-            onClick={() => void call.mute(source.id).catch(error => call.fail(error))}/>
+            onClick={() => void call.mute(source.id).catch(error => call.fail(error))}/>}
           <input aria-label={source.label + ' gain'} type="range" min="0" max="100"
             value={Math.round(audio!.gain.gain.value * 100)} onChange={event => call.setGain(source.id, Number(event.target.value) / 100)}/>
           <span>{Math.round(audio!.gain.gain.value * 100)}%</span>

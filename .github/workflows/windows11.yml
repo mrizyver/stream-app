@@ -1,0 +1,38 @@
+name: Windows 11 ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+          architecture: arm64
+      - name: Confirm Windows and Node architecture
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "$($os.Caption) $($os.Version)"
+          if ($os.BuildNumber -lt 22000 -or (node -p process.arch) -ne 'arm64') { exit 1 }
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Silent Electron calls with synthetic media
+        env:
+          ROOMTONE_TEST: '1'
+          ROOMTONE_VIRTUAL_TEST: '0'
+        run: npx --no-install playwright test tests/call.spec.ts tests/remote-playback.spec.ts -g "permission retry|screen sound starts|camera and microphone toggles|only the presenter|picture-in-picture controls"

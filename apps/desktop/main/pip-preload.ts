@@ -9,5 +9,6 @@ const pip: PipBridge = {
     return () => ipcRenderer.removeListener('pip-snapshot', handler)
   },
   close: () => ipcRenderer.invoke('pip-close'),
+  setMedia: (kind, enabled) => ipcRenderer.invoke('pip-media', kind, enabled),
 }
 contextBridge.exposeInMainWorld('pip', pip)

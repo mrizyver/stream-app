@@ -71,12 +71,13 @@
   color: white;
   background: #10131880;
   border-radius: inherit;
-  animation: playback-fade 350ms ease-out;
+  /* The floating window can receive the clear event after its animation ends. */
+  animation: playback-fade 350ms ease-out forwards;
 }
 .playback-pulse svg {
   height: 58%;
   width: 58%;
-  animation: playback-feedback 350ms ease-out;
+  animation: playback-feedback 350ms ease-out forwards;
 }
 @keyframes playback-fade {
   0%, 60% { opacity: 1 }
@@ -92,7 +93,7 @@
   border-radius: 50%;
   color: white;
   background: #101318c9;
-  animation: playback-feedback 350ms ease-out;
+  animation: playback-feedback 350ms ease-out forwards;
 }
 .playback-feedback [data-playback-feedback="error"] { color: #ffab9c }
 .playback-feedback > [data-playback-feedback="error"] { animation: none }
@@ -192,11 +193,13 @@
 .stage [data-kind="person"] > .tile-audio { top: 10px; bottom: auto; right: 10px; width: 32px; height: 32px }
 .stage [data-kind="person"] > .tile-audio::after { top: calc(100% + 6px); bottom: auto }
 .stage [data-kind="share"] > .tile-audio { right: 54px }
-.stage [data-kind="share"] > .playback-button { right: 96px }
+.stage [data-kind="share"] > .playback-button { right: 54px }
+.stage [data-kind="share"]:has(> .tile-audio) > .playback-button { right: 96px }
 .stage [data-kind="share"] > figcaption { max-width: calc(100% - 156px) }
 .stage[data-layout="fullscreen"] > figure > button { top: 16px; right: 16px; bottom: auto; z-index: 3 }
 .stage[data-layout="fullscreen"] > figure > .tile-audio { right: 58px }
-.stage[data-layout="fullscreen"] > figure > .playback-button { right: 100px }
+.stage[data-layout="fullscreen"] > figure > .playback-button { right: 58px }
+.stage[data-layout="fullscreen"] > figure:has(> .tile-audio) > .playback-button { right: 100px }
 .stage[data-layout="fullscreen"] > figure > button::after { top: calc(100% + 6px); bottom: auto }
 .stage[data-layout="fullscreen"] > figure > figcaption { opacity: 0; transition: opacity .16s }
 .stage[data-layout="fullscreen"] > figure:is(:hover, :focus-within) > figcaption { opacity: 1 }
@@ -207,7 +210,8 @@
   .stage [data-kind="share"] > button { bottom: 6px; right: 6px; width: 30px; height: 30px }
   .stage [data-kind="share"] > figcaption { max-width: calc(100% - 120px) }
   .stage [data-kind="share"] > .tile-audio { right: 42px }
-  .stage [data-kind="share"] > .playback-button { right: 78px }
+  .stage [data-kind="share"] > .playback-button { right: 42px }
+  .stage [data-kind="share"]:has(> .tile-audio) > .playback-button { right: 78px }
 }
 @container (height < 100px) or (width < 180px) {
   .playback-hint { display: none }
