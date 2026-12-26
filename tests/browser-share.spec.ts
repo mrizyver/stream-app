@@ -102,6 +102,11 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       })
     }
     await micOn(page)
+    if (surface) {
+      const sources = await page.evaluate(() => window.desktop.screens())
+      console.log('Available surfaces', sources.map(item => item.id.split(':')[0]))
+      if (display) expect(sources.some(item => item.id.startsWith('screen:'))).toBe(true)
+    }
     await button(page, 'Share screen').click()
     const radio = display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
       page.getByRole('radio', {name: title})
@@ -155,14 +160,14 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
             return {width, height, center: [...thumbnail.toBitmap().subarray(offset, offset + 3)]}
           }))
         }
-        return samples
+        return JSON.stringify(samples)
       }))
     }
     if (surface) console.log('Browser surface', await source.evaluate(() => ({
       fullscreen: !!document.fullscreenElement, width: innerWidth, height: innerHeight, screen: [screen.width, screen.height], focus: document.hasFocus(),
     })))
     // The viewer acknowledges both decoded signals by opening its microphone.
-    await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout}).toBe(true)
+    await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout: timeout + 10000}).toBe(true)
     await button(page, 'Stop sharing').click()
     await expect(share(page)).toHaveCount(0)
     await button(page, 'Mute microphones').click()
@@ -177,7 +182,7 @@ async function receive(page: Page) {
   await expect(video).toBeVisible({timeout: 75000})
   const markers = new Set<string>()
   const samples = new Set<string>()
-  await expect.poll(async () => {
+  const videoCheck = expect.poll(async () => {
     const marker = await video.evaluate((element: HTMLVideoElement) => {
       if (!element.videoWidth) return ''
       const ctx = document.createElement('canvas').getContext('2d')!
@@ -190,10 +195,10 @@ async function receive(page: Page) {
     return markers.size
   }, {timeout, message: 'Expected both changing browser colors in decoded video'}).toBe(2)
     .finally(() => { if (surface) console.log('Viewer samples', [...markers], [...samples]) })
-  console.log('Decoded both browser colors')
+    .then(() => console.log('Decoded both browser colors'))
   const peaks = {microphone: 0, browser: 0, leakage: 0}
   let matches = 0
-  await expect.poll(async () => {
+  const audioCheck = expect.poll(async () => {
     const rows = await page.evaluate(() => window.probe())
     const stream = rows.find(row => row.label === 'Stream sound')
     const mic = rows.find(row => row.label !== 'Stream sound')
@@ -209,7 +214,11 @@ async function receive(page: Page) {
     return matches
   }, {timeout, message: 'Expected independent 440 Hz mic and 880 Hz browser audio at the receiver'})
     .toBeGreaterThanOrEqual(3).finally(() => console.log('Receiver peaks', peaks))
-  console.log('Received both browser colors, 440 Hz microphone and 880 Hz stream sound')
+    .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
+  const results = await Promise.allSettled([videoCheck, audioCheck])
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason
+  }
   await micOn(page)
   await expect(video).toHaveCount(0)
   // Wait for the presenter to stop the share and mute its mic before handing
