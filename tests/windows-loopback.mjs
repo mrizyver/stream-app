@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {execFile, execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
-import {mkdtemp, rm} from 'node:fs/promises'
+import {appendFile, mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {chromium, _electron as electron} from 'playwright'
@@ -104,6 +104,8 @@ try {
       JSON.stringify({helper, target})], {maxBuffer: 8 * 1024 * 1024})
     const control = measure(result.stdout)
     console.log('Windows return playback', control)
+    if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
+      'Windows return playback ' + JSON.stringify(control) + '\n\n')
     assert.ok(control.call > 0.003, 'Expected the Linux return on the Windows virtual output')
     assert.ok(control.browser < 0.001, 'The call output contains external browser audio')
   } else {

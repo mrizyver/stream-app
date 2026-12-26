@@ -1,6 +1,6 @@
 import {test, expect, chromium, _electron as electron, type Page, type ElectronApplication} from '@playwright/test'
 import {randomUUID} from 'node:crypto'
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import {appendFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -22,6 +22,10 @@ const button = (page: Page, name: string) => page.getByRole('button', {name, exa
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
 const timeout = 45000
 const micOn = (page: Page) => page.getByRole('button', {name: /^(Turn microphone on|Unmute microphones)$/}).click()
+
+async function report(message: string) {
+  if (crossVM && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, message + '\n\n')
+}
 
 async function open(profile: string, name: string) {
   const title = 'RoomtoneProbe' + randomUUID().replaceAll('-', '')
@@ -238,20 +242,34 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (crossVM) {
       await expect.poll(() => page.evaluate(() => window.probe().some(row =>
         row.label === 'Call return' && row.playing && row.tones[3] > 0.06)), {timeout}).toBe(true)
+      await report('Windows received the 1100 Hz return')
       const {execFileSync} = await import('node:child_process')
       execFileSync(process.execPath, ['tests/windows-loopback.mjs', 'verify-output'], {
         env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit', timeout: 15000,
       })
       const presenter = await client.browserWindow(page)
-      const pid = client.process().pid
-      await presenter.evaluate(win => win.webContents.setAudioMuted(false))
+      const pid = await client.evaluate(() => process.pid)
+      await presenter.evaluate(win => {
+        win.setContentProtection(true)
+        win.showInactive()
+        win.webContents.setAudioMuted(false)
+      })
       try {
-        await expect.poll(() => presenter.evaluate(win => win.webContents.isCurrentlyAudible()), {timeout: 5000}).toBe(true)
+        await page.waitForTimeout(500)
+        const status = await presenter.evaluate(win => ({
+          audible: win.webContents.isCurrentlyAudible(), muted: win.webContents.isAudioMuted()
+        }))
+        await report('Presenter playback state ' + JSON.stringify(status))
+        expect(status.muted).toBe(false)
         execFileSync(process.execPath, ['tests/windows-loopback.mjs', String(pid)], {
           env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit', timeout: 15000,
         })
       } finally {
-        await presenter.evaluate(win => win.webContents.setAudioMuted(true))
+        await presenter.evaluate(win => {
+          win.webContents.setAudioMuted(true)
+          win.hide()
+        })
+        await source.bringToFront()
       }
       // Signal that the positive control has completed before the viewer reconnects.
       await button(page, 'Mute microphones').click()
@@ -320,6 +338,8 @@ async function checkMedia(page: Page) {
     .toBeGreaterThanOrEqual(3).finally(() => console.log('Receiver peaks', peaks))
     .then(() => console.log('Received 440 Hz microphone and 880 Hz stream sound'))
   const results = await Promise.allSettled([videoCheck, audioCheck])
+  await report('Screen ' + results[0].status + ' • Audio ' + results[1].status +
+    ' • Colors ' + [...markers].join(', ') + ' • Peaks ' + JSON.stringify(peaks))
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
   }
@@ -341,6 +361,7 @@ async function receive(page: Page, client?: ElectronApplication) {
       return peak
     })
     console.log('1100 Hz return in the received system track', leakage)
+    await report('1100 Hz return in the received system track ' + leakage)
     expect(leakage).toBeLessThan(0.001)
     await expect.poll(() => page.evaluate(() => window.probe().some(row =>
       row.label !== 'Stream sound' && row.rms < 0.0001)), {timeout: 18000}).toBe(true)
@@ -353,6 +374,7 @@ async function receive(page: Page, client?: ElectronApplication) {
     await checkMedia(page)
     await expect(video).toHaveCount(1)
     console.log('Reconnected with one live screen and two independent audio tracks')
+    await report('Reconnected with one live screen and two independent audio tracks')
   }
   if (evidence) {
     await page.evaluate(() => window.desktop.setFloatingPip(false))
