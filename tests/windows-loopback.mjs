@@ -11,7 +11,7 @@ assert.equal(process.platform, 'win32')
 assert.equal(process.env.GITHUB_ACTIONS, 'true')
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.env.ROOMTONE_WINDOWS_LOOPBACK_TEST, '1')
-execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String.raw`
   $ErrorActionPreference = 'Stop'
   $computer = Get-CimInstance Win32_ComputerSystem
   if ($computer.Model -notmatch 'Virtual Machine|Virtual Platform|KVM|VMware|VirtualBox') {
