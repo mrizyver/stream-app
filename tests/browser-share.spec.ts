@@ -324,7 +324,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
   let createdFile = false
   try {
     if (role !== 'guest') {
-      host = await open(join(root, 'host'), 'Presenter')
+      host = await open(join(root, 'host'), sender === 'guest' ? 'Viewer' : 'Presenter')
       clients.push(host.client)
       room = await host.page.evaluate(() => window.desktop.request<RoomReply>('rooms', {transport: 'p2p'}))
       await joinRoom(host.page, room.invite)
@@ -334,7 +334,7 @@ test('real browser video, stream sound and microphone reach the viewer', async (
       }
     }
     const invite = room?.invite ?? (await readFile(file!, 'utf8')).trim()
-    const guest = role === 'host' ? undefined : await open(join(root, 'guest'), 'Viewer')
+    const guest = role === 'host' ? undefined : await open(join(root, 'guest'), sender === 'guest' ? 'Presenter' : 'Viewer')
     if (guest) {
       clients.push(guest.client)
       await joinRoom(guest.page, invite)

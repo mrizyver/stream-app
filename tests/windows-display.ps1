@@ -33,7 +33,7 @@ $setup = @(Get-CimInstance Win32_Process -Filter "Name='WWAHost.exe' AND Session
 foreach ($hostProcess in $setup) {
     $parent = Get-Process -Id $hostProcess.ParentProcessId -ErrorAction SilentlyContinue
     Write-Host "Web app host parent: $($parent.Name)"
-    if ($setup.Count -eq 1 -and (Get-Process -Name UserOOBEBroker -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)) {
+    if ($setup.Count -eq 1 -and (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)) {
         Write-Host 'Closing the first-logon welcome page'
         Stop-Process -Id $hostProcess.ProcessId -Force
         Start-Sleep -Seconds 2
