@@ -88,7 +88,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
   if (display && !surface) args.push('--start-fullscreen')
-  if (display && surface) args.push('--window-position=0,0', '--disable-backgrounding-occluded-windows')
+  if (display && surface) args.push('--kiosk', '--window-position=0,0', '--disable-backgrounding-occluded-windows',
+    '--disable-features=CalculateNativeWinOcclusion')
   const browser = await chromium.launch({channel, headless: false, args})
   try {
     const context = await browser.newContext({viewport: display ? null : {width: 800, height: 450}})
@@ -178,10 +179,6 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           win.webContents.setBackgroundThrottling(false)
           win.hide()
         })
-        const session = await source.context().newCDPSession(source)
-        const {windowId} = await session.send('Browser.getWindowForTarget')
-        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
-        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
         await source.bringToFront()
       }
       await button(source, 'Play test signal').click()
@@ -190,6 +187,11 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (display && surface) {
       const {stdout} = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
         $ErrorActionPreference = 'Stop'
+        $sessionId = (Get-Process -Id $PID).SessionId
+        $session = (qwinsta.exe | Select-String ('[ ]' + $sessionId + '[ ]')).Line
+        Write-Output "Session state: $($session -match 'Active')"
+        Write-Output "Console session: $($session -match 'console')"
+
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -TypeDefinition @'
         using System;
@@ -210,6 +212,8 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         Write-Output "Foreground after raise=$([TestWindow]::GetForegroundWindow() -eq $window)"
         Start-Sleep -Milliseconds 250
         $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+        Write-Output "Desktop dimensions: $screen"
+        Write-Output "Foreground exists: $([TestWindow]::GetForegroundWindow() -ne [IntPtr]::Zero)"
         $image = [System.Drawing.Bitmap]::new(1,1)
         $graphics = [System.Drawing.Graphics]::FromImage($image)
         try {
