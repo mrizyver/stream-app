@@ -1,0 +1,35 @@
+name: Transfer verified Roomtone v0.1.0
+on:
+  push:
+    branches: [migration-release]
+permissions:
+  contents: write
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Verify the original release files
+        run: |
+          mkdir release
+          cd release
+          for name in roomtone.json SHA256SUMS Roomtone-0.1.0-mac-arm64.dmg Roomtone-0.1.0-linux-x64.deb Roomtone-0.1.0-linux-x64.rpm Roomtone-0.1.0-win-x64.exe; do
+            curl -fsSL --retry 3 "https://gitlab.com/api/v4/projects/izyver%2Fstream-app/packages/generic/roomtone/0.1.0/$name" -o "$name"
+          done
+          sha256sum --check <<'HASHES'
+          b9971c389e62dd89fea664d5e0799791f94c4501601c0365ec24cfc7e555f3fb  roomtone.json
+          dfa1f35c4bdd8eb9abe05ab768693b28cc79926bd1e3db433754851dc61a8a04  SHA256SUMS
+          HASHES
+          sha256sum --check SHA256SUMS
+      - name: Compare the GitHub draft and publish the verified copy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/v0.1.0" --jq .object.sha)" = e699d3c07f5459ab471030c0e474ab518a3537e8
+          gh release create v0.1.0 --verify-tag --draft --title "Roomtone v0.1.0" \
+            --notes "Test build. macOS 14.2+ is ad hoc signed and not notarized. Windows is unsigned. See SHA256SUMS for file checksums." release/*
+          gh release download v0.1.0 --dir verified
+          diff -qr release verified
+          gh release edit v0.1.0 --draft=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v0.1.0
