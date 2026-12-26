@@ -1,4 +1,4 @@
-param([switch]$Watch, [switch]$Dismiss)
+param([switch]$Dismiss)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'ARM64') {
     throw 'Only run this display test on the hosted Windows ARM64 VM.'
@@ -9,55 +9,20 @@ if ($Dismiss) {
     Start-Sleep -Milliseconds 500
     return
 }
-if ($Watch) {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    $root = [System.Windows.Automation.AutomationElement]::RootElement
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Windows Security')
-    $cancel = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel')
-    $electron = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, 'Electron')
-    $seen = @{}
-    for ($i = 0; $i -lt 180; $i++) {
-        $windows = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
-        foreach ($window in $windows) {
-            $app = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
-            if (!$app -or $window.Current.IsOffscreen) { continue }
-            $key = "$($app.Name) / $($window.Current.ClassName)"
-            if (!$seen[$key]) { Write-Host "Display window: $key"; $seen[$key] = $true }
-            if ($app.Name -eq 'StartMenuExperienceHost' -and $window.Current.Name -eq 'Start') {
-                [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-            }
-        }
-        $prompt = $root.FindFirst('Children', $condition)
-        if ($prompt -and $prompt.FindFirst('Descendants', $electron)) {
-            $button = $prompt.FindFirst('Descendants', $cancel)
-            if ($button) {
-                $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                Write-Host 'Cancelled the network access prompt'
-            }
-        }
-        Start-Sleep -Seconds 1
-    }
-    return
-}
 # The hosted image can leave the Windows welcome page covering the entire
 # display. Limit cleanup to the first-logon Web App Host on this throwaway VM.
 $session = (Get-Process -Id $PID).SessionId
 $setup = @(Get-CimInstance Win32_Process -Filter "Name='WWAHost.exe' AND SessionId=$session")
-foreach ($hostProcess in $setup) {
-    $parent = Get-Process -Id $hostProcess.ParentProcessId -ErrorAction SilentlyContinue
-    Write-Host "Web app host parent: $($parent.Name)"
-    if ($setup.Count -eq 1 -and (Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)) {
-        Write-Host 'Closing the first-logon welcome page'
-        Stop-Process -Id $hostProcess.ProcessId -Force
-        Start-Sleep -Seconds 2
-    }
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$proxy = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ClassNameProperty, 'Shell_OOBEProxy')
+if ($setup.Count -eq 1 -and $root.FindFirst('Children', $proxy)) {
+    Write-Host 'Closing the first-logon welcome page'
+    Stop-Process -Id $setup[0].ProcessId -Force
+    Start-Sleep -Seconds 2
 }
-Write-Host "Web app hosts: $($setup.Count)"
 foreach ($app in Get-Process -Name SystemPropertiesPerformance, SystemPropertiesAdvanced -ErrorAction SilentlyContinue) {
     if ($app.SessionId -eq $session) { [void]$app.CloseMainWindow() }
 }
@@ -95,21 +60,3 @@ Add-Type -AssemblyName System.Windows.Forms
 $shell = New-Object -ComObject Shell.Application
 $shell.MinimizeAll()
 Start-Sleep -Seconds 2
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$windows = $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
-foreach ($window in $windows) {
-    $app = Get-Process -Id $window.Current.ProcessId -ErrorAction SilentlyContinue
-    if (!$app -or $window.Current.IsOffscreen) { continue }
-    Write-Host "Visible app $($app.Name) / $($window.Current.ClassName) / $($window.Current.BoundingRectangle)"
-    if ($app.Name -notin 'CloudExperienceHost', 'ApplicationFrameHost', 'UserOOBEBroker', 'ShellExperienceHost', 'AccountsControlHost', 'CredentialUIBroker', 'WebViewHost', 'WindowsWelcomeExperience') { continue }
-    $buttons = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Button)
-    foreach ($button in $window.FindAll('Descendants', $buttons)) {
-        if ($button.Current.Name -in 'Close', 'Cancel', 'Not now', 'Skip for now', 'Remind me later', 'Skip', 'No thanks', 'Continue', 'Next', 'Sign in', 'Back', 'Maybe later', 'Do this later') {
-            Write-Host "Button $($button.Current.Name) at $($button.Current.BoundingRectangle)"
-        }
-    }
-}
