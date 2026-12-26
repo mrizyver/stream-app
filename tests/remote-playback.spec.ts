@@ -465,8 +465,13 @@ test('picture-in-picture controls change only the local camera and microphone', 
   const muted = guest.page.locator('figure[aria-label="Alex"]').getByLabel('Microphone off')
   await expect(button(pip, 'Turn camera on')).toHaveAttribute('aria-pressed', 'false')
   await expect(button(pip, 'Unmute microphones')).toHaveAttribute('aria-pressed', 'false')
+  const actions = pip.locator('.pip-actions')
+  await pip.mouse.move(-1, -1)
+  await expect(actions).toHaveCSS('opacity', '0')
+  await expect(button(pip, 'Close picture-in-picture')).toBeVisible()
+  await pip.mouse.move(160, 90)
+  await expect(actions).toHaveCSS('opacity', '1')
   if (process.platform === 'darwin') {
-    await pip.mouse.move(10, 10)
     await expect(pip).toHaveScreenshot('floating-controls.png', {scale: 'css', animations: 'disabled'})
   }
   await button(pip, 'Unmute microphones').click()
