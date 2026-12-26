@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -89,6 +90,22 @@ test('partial uploads resume without duplicating package files', async t => {
   server.packages.set(api + '/packages/generic/roomtone/' + pkg.version + '/' + name, await readFile(join(directory, name)))
   await run()
   assert.equal(server.writes.length, 6)
+})
+
+test('a manual CI job requires the approved manifest and verifies the staged packages', async t => {
+  const { directory, server } = await fixture(t)
+  const staging = join(directory, 'release')
+  for (const name of await readdir(directory)) {
+    server.packages.set(api + '/packages/generic/roomtone/' + pkg.version + '/' + name, await readFile(join(directory, name)))
+  }
+  const manifest = await readFile(join(directory, 'roomtone.json'))
+  const hash = createHash('sha256').update(manifest).digest('hex')
+  const run = value => publish([staging, '--publish'], { ...env, CI: 'true', ROOMTONE_MANIFEST_SHA256: value })
+  await assert.rejects(run('0'.repeat(64)), /approved build/)
+  assert.equal(server.writes.length, 0)
+  await run(hash)
+  assert.equal(server.writes.length, 1)
+  assert.equal(server.release.tag_name, env.CI_COMMIT_TAG)
 })
 
 test('publication requires an explicit flag and matching pipeline and remote tag', async t => {

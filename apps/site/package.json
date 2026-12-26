@@ -1,0 +1,10 @@
+{
+  "name": "roomtone-downloads",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes wrangler@4.177.0 pages dev --ip 127.0.0.1 --port 8788",
+    "deploy": "npx --yes wrangler@4.177.0 pages deploy --branch main --commit-dirty=true",
+    "test": "node --test tests/*.test.mjs"
+  }
+}

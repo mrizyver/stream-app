@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { readFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { validateManifest } from '../../apps/site/public/release.mjs'
@@ -82,11 +82,12 @@ export async function publish(args, env) {
       !/^[0-9a-f]{40}$/.test(CI_COMMIT_SHA) || !CI_JOB_TOKEN) {
     throw new Error('Publication requires the matching GitLab tag pipeline and job token')
   }
-  const files = await readArtifacts(directory)
   const remoteTag = await get(api + '/repository/tags/' + tag)
   if (!remoteTag || (await remoteTag.json()).commit.id !== CI_COMMIT_SHA) {
     throw new Error('Remote tag does not match the pipeline commit')
   }
+  if (env.CI) await fetchStaged(directory, env.ROOMTONE_MANIFEST_SHA256)
+  const files = await readArtifacts(directory)
   const releaseUrl = api + '/releases/' + tag
   const downloads = 'https://gitlab.com/' + project + '/-/releases/' + tag + '/downloads/'
   const existing = await get(releaseUrl)
@@ -132,6 +133,27 @@ export async function publish(args, env) {
       assets: { links },
     }),
   }, CI_JOB_TOKEN)
+}
+
+// A manual GitLab job can verify the locally built set staged after approval.
+async function fetchStaged(directory, expectedHash) {
+  if (!/^[a-f0-9]{64}$/.test(expectedHash)) throw new Error('Provide the reviewed ROOMTONE_MANIFEST_SHA256')
+  const registry = api + '/packages/generic/roomtone/' + pkg.version + '/'
+  const response = await get(registry + 'roomtone.json')
+  if (!response) throw new Error('Missing staged manifest')
+  const data = Buffer.from(await response.arrayBuffer())
+  if (createHash('sha256').update(data).digest('hex') !== expectedHash) {
+    throw new Error('Staged manifest does not match the approved build')
+  }
+  const manifest = validateManifest(JSON.parse(data))
+  if (manifest.version !== pkg.version) throw new Error('Wrong staged version')
+  await mkdir(directory)
+  await writeFile(join(directory, 'roomtone.json'), data)
+  for (const name of ['SHA256SUMS', ...manifest.files.map(file => file.name)]) {
+    const file = await get(registry + name)
+    if (!file) throw new Error('Missing staged file: ' + name)
+    await writeFile(join(directory, name), file.body)
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

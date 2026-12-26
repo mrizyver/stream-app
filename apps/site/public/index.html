@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101318">
+  <meta name="description" content="Download Roomtone for macOS, Windows, Ubuntu or Fedora. Private calls for two to five people with separate audio controls.">
+  <title>Download Roomtone</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/site.mjs"></script>
+</head>
+<body>
+  <header>
+    <strong><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Roomtone</strong>
+    <nav aria-label="Project">
+      <a href="#install">Install guide</a>
+      <a href="https://gitlab.com/izyver/stream-app">Source code <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+  <main>
+    <div class="hero">
+      <canvas aria-hidden="true"></canvas>
+      <h1>Download<br>Roomtone<span>.</span></h1>
+      <p>Private calls for two to five people. Adjust the volume of each microphone, app and shared audio source separately.</p>
+    </div>
+    <section aria-labelledby="downloads">
+      <div class="heading">
+        <h2 id="downloads">Desktop installers</h2>
+        <span class="build">Test builds</span>
+        <a id="notes" href="https://gitlab.com/izyver/stream-app/-/releases">Releases <span aria-hidden="true">↗</span></a>
+      </div>
+      <div class="status">
+        <span role="status">Checking for a release…</span>
+        <button type="button" hidden>Retry</button>
+      </div>
+      <div class="choices">
+        <article data-format="dmg">
+          <div class="icon mac" aria-hidden="true"></div>
+          <h3>macOS</h3>
+          <p>14.2+ · Apple silicon</p>
+          <div class="file">DMG</div>
+        </article>
+        <article data-format="exe">
+          <div class="icon windows" aria-hidden="true"></div>
+          <h3>Windows</h3>
+          <p>Windows 11 · x64</p>
+          <div class="file">EXE</div>
+        </article>
+        <article data-format="deb">
+          <div class="icon linux" aria-hidden="true"></div>
+          <h3>Ubuntu</h3>
+          <p>Linux · x64</p>
+          <div class="file">DEB</div>
+        </article>
+        <article data-format="rpm">
+          <div class="icon linux" aria-hidden="true"></div>
+          <h3>Fedora</h3>
+          <p>Linux · x64</p>
+          <div class="file">RPM</div>
+        </article>
+      </div>
+      <noscript>Enable JavaScript to check the latest release or visit the releases page.</noscript>
+      <details id="checksums" hidden>
+        <summary>SHA-256 checksums</summary>
+        <p>Compare the hash of your download with the matching entry below.</p>
+        <div id="hashes"></div>
+        <a id="sums">Download SHA256SUMS</a>
+      </details>
+    </section>
+    <section id="install" aria-labelledby="guide">
+      <h2 id="guide">Installation</h2>
+      <p>Use the official release links above and check the SHA-256 hash before opening a file. If your system blocks a file, keep its protections enabled and check with the sender.</p>
+      <details>
+        <summary>macOS</summary>
+        <p>In About This Mac, check that Chip lists an Apple M-series chip. Open the DMG and drag Roomtone into Applications. This build has an ad hoc signature and lacks Apple notarization.</p>
+      </details>
+      <details>
+        <summary>Windows</summary>
+        <p>Run the EXE and follow the setup prompts. The installer is unsigned, so Windows may show an unknown publisher warning.</p>
+      </details>
+      <details>
+        <summary>Ubuntu and Fedora</summary>
+        <p>Use DEB for Ubuntu or RPM for Fedora. Open the package in your software installer or run the matching command in the download folder, replacing the filename with your own.</p>
+        <code>sudo apt install ./Roomtone-…-linux-x64.deb</code>
+        <code>sudo dnf install ./Roomtone-…-linux-x64.rpm</code>
+      </details>
+      <details>
+        <summary>Join a call</summary>
+        <p>Open your invitation link and choose Open Roomtone. You can also paste the link in the Invitation field in Roomtone. Enter your name, check your devices and select Join room.</p>
+      </details>
+      <p>To update Roomtone, download and install the new version manually.</p>
+    </section>
+  </main>
+</body>
+</html>
