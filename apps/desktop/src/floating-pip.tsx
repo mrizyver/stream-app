@@ -101,9 +101,10 @@ export function FloatingPip() {
       <b aria-hidden="true">{Array.from(snapshot?.name || '')[0]?.toUpperCase()}</b>}
     <span data-pip-speaker>{snapshot?.name}</span>
     {snapshot?.notice && <PlaybackPulse key={snapshot.notice}/>}
-    <div className="pip-actions">
-      {snapshot?.media && <PipDevices media={snapshot.media} setMedia={window.pip.setMedia}/>}
-      <IconButton icon={X} label="Close picture-in-picture" tip="Close" onClick={() => void window.pip.close()}/>
-    </div>
+    {snapshot?.media && <div className="pip-actions">
+      <PipDevices media={snapshot.media} setMedia={window.pip.setMedia}/>
+    </div>}
+    <IconButton className="pip-close" icon={X} label="Close picture-in-picture" tip="Close"
+      onClick={() => void window.pip.close()}/>
   </div>
 }

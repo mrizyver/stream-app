@@ -29,7 +29,7 @@
   position: absolute;
   bottom: 8px;
   left: 8px;
-  max-width: calc(100% - 16px);
+  max-width: calc(50% - 48px);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -44,11 +44,19 @@
   z-index: 4;
   display: flex;
   gap: 4px;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  -webkit-app-region: no-drag;
+}
+.pip-close {
+  position: absolute;
+  z-index: 4;
   top: 8px;
   right: 8px;
   -webkit-app-region: no-drag;
 }
-.pip-actions button {
+.pip-actions button, .pip-close {
   width: 30px;
   height: 30px;
   background: #101318e6;
@@ -56,10 +64,10 @@
 .pip-actions button[aria-pressed=false] { color: #ffaba2; background: #372526f5; border-color: #5e3d40 }
 .pip-actions button[aria-pressed=true] { color: #f5f8ff; background: #26303bf5; border-color: #526179 }
 .pip-actions button:hover { background: #343c48 }
-.pip-actions button::after { right: 50%; transform: translateX(50%) }
-.pip-actions button:last-child::after { right: 0; transform: none }
-.speaker-pip .pip-actions { left: 50%; right: auto; top: 5px; transform: translateX(-50%); opacity: 0; pointer-events: none }
+.pip-actions button::after { right: 50%; transform: translateX(50%); top: auto; bottom: calc(100% + 6px) }
+.speaker-pip .pip-actions { bottom: 5px; opacity: 0; pointer-events: none }
 .speaker-pip:is(:hover, :focus-within) .pip-actions { opacity: 1; pointer-events: auto }
+.speaker-pip:is(:hover, :focus-within) figcaption { bottom: 38px }
 .speaker-pip .pip-actions button { width: 28px; height: 28px }
-.speaker-pip .pip-actions button:last-child::after { right: 50%; transform: translateX(50%) }
-.pip-actions button svg { width: 16px; height: 16px }
+.pip-actions button svg, .pip-close svg { width: 16px; height: 16px }
+.pip-close:hover { background: #343c48 }
