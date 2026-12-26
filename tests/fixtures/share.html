@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Roomtone browser probe</title>
+<style>
+  body { margin: 0; height: 100vh; display: grid; place-items: end center; background: #00de48 }
+  body.playing { animation: marker 600ms steps(1) infinite }
+  @keyframes marker { 50% { background: #e000bc } }
+</style>
+<button>Play test signal</button>
+<script>
+  document.title = location.hash.slice(1)
+  const button = document.querySelector('button')
+  button.onclick = async () => {
+    const audio = new AudioContext()
+    const tone = audio.createOscillator()
+    const gain = audio.createGain()
+    tone.frequency.value = 880
+    gain.gain.value = 0.045
+    tone.connect(gain).connect(audio.destination)
+    await audio.resume()
+    tone.start()
+    tone.stop(audio.currentTime + 15)
+    document.body.classList.add('playing')
+    button.textContent = 'Playing'
+    button.disabled = true
+    tone.onended = () => audio.close()
+  }
+</script>
