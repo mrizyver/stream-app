@@ -163,6 +163,41 @@ it('times out only after five seconds without samples from the selected helper',
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it('reports silent app audio once without stopping playback when the player starts late', async () => {
+  vi.useFakeTimers()
+  const {context, desktop, onError, track} = setupCapture()
+  const onSilence = vi.fn()
+  const capture = await captureAudio(context, 'one', '123', onError, onSilence)
+  const samples = desktop.onSamples.mock.calls[0][0]
+  const silence = new Float32Array(256).fill(-0).buffer
+  for (let i = 0; i < 10; i++) {
+    samples('one', silence.slice(0, 3))
+    samples('one', silence.slice(3))
+    vi.advanceTimersByTime(1000)
+  }
+  expect(onSilence).toHaveBeenCalledTimes(1)
+  expect(onError).not.toHaveBeenCalled()
+  expect(track.stop).not.toHaveBeenCalled()
+  samples('one', stereo(128))
+  capture.stop()
+})
+
+it('does not warn about a pause after receiving audio', async () => {
+  vi.useFakeTimers()
+  const {context, desktop, onError} = setupCapture()
+  const onSilence = vi.fn()
+  const capture = await captureAudio(context, 'one', '123', onError, onSilence)
+  const samples = desktop.onSamples.mock.calls[0][0]
+  samples('one', stereo(128))
+  for (let i = 0; i < 6; i++) {
+    samples('one', new ArrayBuffer(1024))
+    vi.advanceTimersByTime(1000)
+  }
+  expect(onSilence).not.toHaveBeenCalled()
+  expect(onError).not.toHaveBeenCalled()
+  capture.stop()
+})
+
 it('unwinds a failed helper launch, including the watchdog and both listeners', async () => {
   vi.useFakeTimers()
   const {context, desktop, onError, unsubscribe, track, port} = setupCapture()

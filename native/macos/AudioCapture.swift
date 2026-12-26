@@ -139,7 +139,7 @@ private func targets(_ selected: ProcessIdentity?, excluding root: ProcessIdenti
     let ids = try AudioProcess.all().compactMap { process -> AudioObjectID? in
         // Never admit a process with unknown ancestry. A newly created call
         // process stays outside the tap even before the next refresh.
-        guard process.pid > 1, let path = process.ancestors else { return nil }
+        guard process.active, process.pid > 1, let path = process.ancestors else { return nil }
         #if ROOMTONE_TEST
         // Restrict the test universe before running the production exclusion logic.
         // The entire call tree remains visible, including children created after startup.
@@ -169,7 +169,8 @@ private func targets(_ selected: ProcessIdentity?, excluding root: ProcessIdenti
 }
 
 final class PCMWriter {
-    private let queue = DispatchQueue(label: "desktop-call.pcm", qos: .userInitiated)
+    // Serialize writes across tap restarts and the silent startup period.
+    static let queue = DispatchQueue(label: "desktop-call.pcm", qos: .userInitiated)
     private let slots = DispatchSemaphore(value: 16)
     private let buffers: [AVAudioPCMBuffer]
     private var next = 0
@@ -233,7 +234,7 @@ final class PCMWriter {
             memcpy(target, data, Int(source.mDataByteSize))
         }
         next = (next + 1) % buffers.count
-        queue.async { [self] in
+        Self.queue.async { [self] in
             defer { slots.signal() }
             do { try send(buffer) }
             catch { DispatchQueue.main.async { self.onError(error) } }
@@ -260,8 +261,13 @@ final class PCMWriter {
             pcm = input
         }
         let buffer = pcm.audioBufferList.pointee.mBuffers
-        guard var data = buffer.mData else { return }
-        var remaining = Int(buffer.mDataByteSize)
+        guard let data = buffer.mData else { return }
+        try Self.writePCM(data, count: Int(buffer.mDataByteSize))
+    }
+
+    static func writePCM(_ pointer: UnsafeRawPointer, count: Int) throws {
+        var data = pointer
+        var remaining = count
         while remaining > 0 {
             let count = Darwin.write(STDOUT_FILENO, data, remaining)
             if count < 0 && errno == EINTR { continue }
@@ -282,6 +288,7 @@ final class Capture {
     private var processIDs: [AudioObjectID] = []
     private var signals: [DispatchSourceSignal] = []
     private var refresh: DispatchSourceTimer?
+    private var idle: DispatchSourceTimer?
 
     init(selected: pid_t?, root: pid_t) throws {
         self.selected = try selected.map(ProcessIdentity.init)
@@ -290,10 +297,57 @@ final class Capture {
 
     func start() throws {
         processIDs = try targets(selected, excluding: root)
-        guard !processIDs.isEmpty else {
+        if selected != nil && processIDs.isEmpty {
             throw Failure("No eligible audio process. Start playback and refresh the source list.")
         }
+        signal(SIGPIPE, SIG_IGN)
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { [weak self] in self?.finish(nil) }
+            source.resume()
+            signals.append(source)
+        }
+        if processIDs.isEmpty { waitForOutput() }
+        else { try openTap() }
+
+        // Electron and browsers can spawn new audio processes after a call has started.
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(300), repeating: .milliseconds(300))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            do { try self.updateTargets() }
+            catch { self.finish(error) }
+        }
+        timer.resume()
+        refresh = timer
+    }
+
+    private func waitForOutput() {
+        // Keep the receiver's PCM clock alive without creating an empty or
+        // global tap when the only active audio belongs to the call.
+        let silence = [Float](repeating: 0, count: 960 * 2)
+        let timer = DispatchSource.makeTimerSource(queue: PCMWriter.queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(20))
+        timer.setEventHandler { [weak self] in
+            do {
+                try silence.withUnsafeBytes { bytes in
+                    try PCMWriter.writePCM(bytes.baseAddress!, count: bytes.count)
+                }
+            } catch { DispatchQueue.main.async { self?.finish(error) } }
+        }
+        timer.resume()
+        idle = timer
+    }
+
+    private func openTap() throws {
+        idle?.cancel()
+        idle = nil
         let description = CATapDescription(stereoMixdownOfProcesses: processIDs)
+        description.isExclusive = false
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) { description.isProcessRestoreEnabled = false }
+        #endif
         description.name = "Desktop Call Audio"
         description.isPrivate = true
         description.muteBehavior = .unmuted
@@ -318,34 +372,28 @@ final class Capture {
             writer.receive(input)
         }, "Register audio callback")
 
-        signal(SIGPIPE, SIG_IGN)
-        for sig in [SIGINT, SIGTERM] {
-            signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler { [weak self] in self?.finish(nil) }
-            source.resume()
-            signals.append(source)
-        }
         fputs("audio-capture: Starting capture\n", stderr)
         try check(AudioDeviceStart(device, io), "Start audio capture")
         running = true
-
-        // Electron and browsers can spawn new audio processes after a call has started.
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .milliseconds(300), repeating: .milliseconds(300))
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            do { try self.updateTargets() }
-            catch { self.finish(error) }
-        }
-        timer.resume()
-        refresh = timer
     }
 
     private func updateTargets() throws {
         let updated = try targets(selected, excluding: root)
         guard processIDs != updated else { return }
-        guard !updated.isEmpty else { throw Failure("Selected audio source stopped") }
+        // A paused browser can release its output and start a different
+        // helper on resume. Keep the tap until there is an active replacement.
+        if selected != nil && updated.isEmpty { return }
+        if updated.isEmpty {
+            closeTap()
+            processIDs = []
+            waitForOutput()
+            return
+        }
+        if !running {
+            processIDs = updated
+            try openTap()
+            return
+        }
         var description: CATapDescription?
         try property(tap, kAudioTapPropertyDescription, &description)
         guard let description else { throw Failure("Cannot read tap description") }
@@ -359,12 +407,21 @@ final class Capture {
         processIDs = updated
     }
 
-    func stop() {
-        refresh?.cancel()
+    private func closeTap() {
         if running { AudioDeviceStop(device, io) }
         if let io { AudioDeviceDestroyIOProcID(device, io) }
         if device != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(device) }
         if tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+        running = false
+        io = nil
+        device = kAudioObjectUnknown
+        tap = kAudioObjectUnknown
+    }
+
+    func stop() {
+        refresh?.cancel()
+        idle?.cancel()
+        closeTap()
     }
 
     private func finish(_ error: Error?) {

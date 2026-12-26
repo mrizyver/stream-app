@@ -43,6 +43,7 @@ export function SpeakerPip({name, children}: {name: string; children: ReactNode}
 
   function start(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || drag.current) return
+    if ((event.target as Element).closest('.tile-audio, .audio-menu')) return
     const resizing = !!(event.target as Element).closest('.speaker-resize')
     drag.current = {id: event.pointerId, x: event.clientX, y: event.clientY, box: position(), resizing}
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -60,6 +61,7 @@ export function SpeakerPip({name, children}: {name: string; children: ReactNode}
   }
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if ((event.target as Element).closest('.audio-menu')) return
     const box = position()
     const movement: Record<string, [number, number]> = {
       ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16],

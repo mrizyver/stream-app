@@ -97,13 +97,40 @@ it('keeps a second screen selection from replacing one that is still starting', 
   getDisplayMedia.mockReturnValueOnce(waiting.promise).mockResolvedValueOnce({
     getVideoTracks: () => [track('video', 'second')],
   } as unknown as MediaStream)
-  const first = call.add('share', device('first'))
+  const first = call.add('share', device('first'), undefined, false, false)
   const second = call.add('share', device('second'))
   waiting.resolve({getVideoTracks: () => [track('video', 'first')]} as unknown as MediaStream)
   await expect(second).rejects.toThrow('already active')
   await first
   expect(selectScreen).toHaveBeenCalledExactlyOnceWith('first')
-  expect(publish).toHaveBeenCalledTimes(1)
+  expect(publish).toHaveBeenCalledTimes(2)
+  const [share, sound] = [...call.outgoing.values()]
+  expect(sound.source).toMatchObject({kind: 'system', pair: share.source.id})
+  expect(sound.muted).toBe(true)
+  expect(sound.track.enabled).toBe(false)
+  expect(captureAudio).not.toHaveBeenCalled()
+  call.remove(share.source.id)
+  expect(call.outgoing.size).toBe(0)
+  call.close()
+})
+
+it('discards a late system capture and keeps the next share muted', async () => {
+  const {call, getDisplayMedia} = setup()
+  getDisplayMedia.mockImplementation(async () => ({
+    getVideoTracks: () => [track('video', 'screen')],
+  } as unknown as MediaStream))
+  const pending = deferred<Awaited<ReturnType<typeof captureAudio>>>()
+  vi.mocked(captureAudio).mockReturnValueOnce(pending.promise)
+  await call.add('share', device('first'), undefined, false, false)
+  const [first, sound] = [...call.outgoing.values()]
+  const enabling = call.mute(sound.source.id)
+  call.remove(first.source.id)
+  await call.add('share', device('next'), undefined, false, false)
+  const stop = vi.fn()
+  pending.resolve({track: track('audio', 'system'), stop})
+  await enabling
+  expect(stop).toHaveBeenCalledOnce()
+  expect([...call.outgoing.values()][1].muted).toBe(true)
   call.close()
 })
 

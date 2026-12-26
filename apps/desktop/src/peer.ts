@@ -162,7 +162,7 @@ export class Peer {
     for (const [id, entry] of next) {
       this.incoming.set(id, entry)
       if (entry.source.kind !== 'share') continue
-      const paired = [...next.values()].some(other => other.source.kind === 'app' &&
+      const paired = [...next.values()].some(other => ['app', 'system'].includes(other.source.kind) &&
         other.source.pair && other.source.pair === entry.source.pair)
       // The audio worklet and local mixer add latency beyond RTP playout.
       // Keep paired tracks on the same MediaStream and compensate only video.
@@ -194,7 +194,7 @@ export class Peer {
     for (const video of this.incoming.values()) {
       const delay = this.delays.get(video.receiver)
       if (!delay || video.muted) continue
-      const audio = [...this.incoming.values()].find(item => item.source.kind === 'app' &&
+      const audio = [...this.incoming.values()].find(item => ['app', 'system'].includes(item.source.kind) &&
         !item.muted && item.source.pair === video.source.pair)
       if (!audio) continue
       const sound = time(audio)
@@ -212,7 +212,7 @@ export class Peer {
   private group(entry: Publication) {
     // Sharing a screen and choosing audio independently must work in either
     // order, and stopping the screen must leave independent app audio live.
-    return ['share', 'app'].includes(entry.source.kind) ? 'presentation' : entry.source.id
+    return ['share', 'app', 'system'].includes(entry.source.kind) ? 'presentation' : entry.source.id
   }
 
   publish(entry: Publication) {

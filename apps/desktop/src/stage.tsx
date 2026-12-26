@@ -3,6 +3,8 @@ import type {RemoteVideoTrack} from 'livekit-client'
 import {level} from './playback'
 import {Maximize, Minimize, MicOff, MonitorUp} from 'lucide-react'
 import {IconButton} from './controls'
+import {TileAudio} from './audio-controls'
+import type {Device} from './contracts'
 import {SpeakerPip} from './speaker-pip'
 import {PlaybackPulse, usePlaybackControl, type PlaybackShortcut} from './share-controls'
 import type {Call} from './session'
@@ -27,7 +29,9 @@ function VideoFrame({track, video}: Video) {
   return <video ref={ref} autoPlay muted playsInline/>
 }
 
-function PersonTile({person, speaking, focused}: {person: Person; speaking: boolean; focused?: boolean}) {
+function PersonTile({call, outputs, person, speaking, focused}: {
+  call: Call; outputs: Device[]; person: Person; speaking: boolean; focused?: boolean
+}) {
   return <figure data-kind="person" data-focus={focused} data-speaking={speaking} aria-label={person.name}>
     {person.camera ? <VideoFrame {...person.camera}/> :
       <b className="initial" aria-hidden="true">{Array.from(person.name)[0]?.toUpperCase()}</b>}
@@ -35,12 +39,13 @@ function PersonTile({person, speaking, focused}: {person: Person; speaking: bool
       <span>{person.name}</span>
       {person.muted && <MicOff size={15} aria-label="Microphone off"/>}
     </figcaption>
+    <TileAudio call={call} outputs={outputs} owner={person.id} name={person.name}/>
     {person.notice && <PlaybackPulse key={person.notice}/>}
   </figure>
 }
 
-function ShareTile({call, share, focused, fullscreen, speaker, speaking, toggleFullscreen, shortcut, select}: {
-  call: Call; share: Share; focused: boolean; fullscreen: boolean; speaker?: Person; speaking: boolean
+function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking, toggleFullscreen, shortcut, select}: {
+  call: Call; outputs: Device[]; share: Share; focused: boolean; fullscreen: boolean; speaker?: Person; speaking: boolean
   toggleFullscreen: (id: string, tile: HTMLElement) => Promise<void>
   shortcut: PlaybackShortcut; select: () => void
 }) {
@@ -60,10 +65,11 @@ function ShareTile({call, share, focused, fullscreen, speaker, speaking, toggleF
     {share.muted ? <span>Screen paused for a slow connection</span> : <VideoFrame {...share}/>}
     <figcaption><MonitorUp size={16} aria-hidden="true"/><span>{share.label}</span><small>· {share.name}</small></figcaption>
     {button}
+    <TileAudio call={call} outputs={outputs} owner={share.owner} name={share.name} shareId={share.sourceId}/>
     <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
       onClick={event => toggleFullscreen(share.id, event.currentTarget.parentElement!)}/>
     {fullscreen && speaker && <SpeakerPip name={speaker.name}>
-      <PersonTile person={speaker} speaking={speaking}/>
+      <PersonTile call={call} outputs={outputs} person={speaker} speaking={speaking}/>
     </SpeakerPip>}
     {overlay}
   </figure>
@@ -90,7 +96,9 @@ export function useSpeakers(call: Call) {
   return {active, last}
 }
 
-export function Stage({call, layout, speakers}: {call: Call; layout: Layout; speakers: ReturnType<typeof useSpeakers>}) {
+export function Stage({call, outputs, layout, speakers}: {
+  call: Call; outputs: Device[]; layout: Layout; speakers: ReturnType<typeof useSpeakers>
+}) {
   const [fullId, setFullId] = useState('')
   const [selected, setSelected] = useState('')
   const {active, last} = speakers
@@ -152,13 +160,13 @@ export function Stage({call, layout, speakers}: {call: Call; layout: Layout; spe
 
   return <div className="stage" data-layout={mode}
     style={{'--columns': columns, '--rows': rows, '--tiles': count} as React.CSSProperties}>
-    {shares.map(share => <ShareTile key={share.id} share={share} call={call}
+    {shares.map(share => <ShareTile key={share.id} share={share} call={call} outputs={outputs}
       shortcut={share.owner !== local && share.id === shortcut ? 'toggle' :
         !shortcut && share === incoming[0] ? 'select' : undefined}
       select={() => setSelected(share.id)}
       focused={share.id === (full?.id ?? focus)} fullscreen={full?.id === share.id}
       speaker={speaker} speaking={!!speaker && active.includes(speaker.id)} toggleFullscreen={toggleFullscreen}/>)}
-    {!full && people.map(person => <PersonTile key={person.id} person={person}
+    {!full && people.map(person => <PersonTile key={person.id} person={person} call={call} outputs={outputs}
       focused={person.id === focus} speaking={active.includes(person.id)}/>)}
   </div>
 }

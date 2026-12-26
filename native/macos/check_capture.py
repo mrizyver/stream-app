@@ -89,12 +89,51 @@ def verify_detached_helper():
             shutil.copy2(PLAYER, binary)
         root = play(stack, 600, main)
         detached = play(stack, 1000, helper)
-        for target in ("system", str(detached.pid)):
-            result = subprocess.run([TEST_CAPTURE, "capture", target, str(root.pid), str(detached.pid)],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=4)
-            if result.returncode != 1 or b"No eligible audio process" not in result.stderr:
-                raise RuntimeError("Detached call helper was eligible for capture")
+        result = subprocess.run([TEST_CAPTURE, "capture", str(detached.pid), str(root.pid), str(detached.pid)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=4)
+        if result.returncode != 1 or b"No eligible audio process" not in result.stderr:
+            raise RuntimeError("Detached call helper was eligible for app capture")
+        capture = start(stack, [TEST_CAPTURE, "capture", "system", str(root.pid), str(detached.pid)],
+                        stdout=subprocess.PIPE)
+        if any(read_second(capture.stdout, RATE // 2)):
+            raise RuntimeError("Detached call helper was eligible for system capture")
         print("Detached call helper excluded from app and system taps", flush=True)
+
+
+def player_parent(stack, frequency):
+    return start(stack, [sys.executable, "-c", """
+import subprocess, sys
+for line in sys.stdin:
+    with subprocess.Popen(sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        if proc.stdout.readline().strip() != b"BlackHole 2ch":
+            raise RuntimeError("Virtual player unavailable")
+        print(proc.pid, flush=True)
+        sys.stdin.readline()
+        proc.stdin.close()
+""", PLAYER, str(frequency)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+
+def verify_idle_start():
+    # Keep a call-return tone active before the first eligible player starts.
+    with ExitStack() as stack:
+        root = play(stack, 1000)
+        parent = player_parent(stack, 600)
+        capture = start(stack, [TEST_CAPTURE, "capture", "system", str(root.pid), str(parent.pid)],
+                        stdout=subprocess.PIPE)
+        if any(read_second(capture.stdout, RATE // 2)):
+            raise RuntimeError("Call return leaked during silent startup")
+        parent.stdin.write(b"start\n")
+        parent.stdin.flush()
+        if not parent.stdout.readline().strip().isdigit():
+            raise RuntimeError("Virtual player unavailable")
+        read_second(capture.stdout)
+        samples = read_second(capture.stdout)
+        for channel in (0, 1):
+            signal = amplitude(samples[channel::2], 600)
+            leakage = amplitude(samples[channel::2], 1000)
+            if not (signal >= 0.01 and leakage < signal * 0.001):
+                raise RuntimeError("Missing signal or call leakage after silent startup")
+        print("System capture started silent and followed the first eligible player", flush=True)
 
 
 def system_measurement(stream, seconds, reference=600, returned=1000, done=None):
@@ -181,20 +220,12 @@ def verify_selected(stream, target, root):
 def run(app_only, unrestricted):
     if not app_only:
         verify_detached_helper()
+        verify_idle_start()
     if unrestricted and json.loads(subprocess.check_output([HELPER, "list"])):
         print("Other output streams active. Checking for contamination in every 10 ms window.", flush=True)
     with ExitStack() as stack:
         app = play(stack, 600)
-        root = start(stack, [sys.executable, "-c", """
-import subprocess, sys
-for line in sys.stdin:
-    with subprocess.Popen([sys.argv[1], "1000"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
-        if proc.stdout.readline().strip() != b"BlackHole 2ch":
-            raise RuntimeError("Virtual player unavailable")
-        print(proc.pid, flush=True)
-        sys.stdin.readline()
-        proc.stdin.close()
-""", PLAYER], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        root = player_parent(stack, 1000)
         time.sleep(0.7)
         targets = [str(app.pid)] if app_only else [str(app.pid), "system"]
         for target in targets:

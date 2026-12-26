@@ -3,7 +3,7 @@ import { capacity, PCMFrames } from './pcm-buffer'
 
 const modules = new WeakMap<AudioContext, Promise<void>>()
 
-export async function createPCM(context: AudioContext, onError?: (message: string) => void) {
+export async function createPCM(context: AudioContext, onError?: (message: string) => void, onSignal?: () => void) {
   if (context.sampleRate !== 48000) throw Error('Capture requires a 48 kHz audio context.')
   let module = modules.get(context)
   if (!module) {
@@ -36,6 +36,10 @@ export async function createPCM(context: AudioContext, onError?: (message: strin
     const remaining = capacity * 8 - queued
     if (!bytes.byteLength || !remaining) return
     if (bytes.byteLength > remaining) bytes = bytes.slice(-remaining)
+    if (onSignal && new Float32Array(bytes).some(sample => Number.isFinite(sample) && sample !== 0)) {
+      onSignal()
+      onSignal = undefined
+    }
     queued += bytes.byteLength
     node.port.postMessage(bytes, [bytes])
   }
@@ -57,13 +61,21 @@ export async function captureAudio(
   id: string,
   target: string,
   onError: (message: string) => void,
+  onSilence?: () => void,
 ) {
-  const pcm = await createPCM(context, fail)
+  let waitingForSignal = !!onSilence
+  const pcm = await createPCM(context, fail, () => { waitingForSignal = false })
   let stopped = false
   let lastSample = performance.now()
+  const started = lastSample
+  // Only warn during startup. Pausing a player should keep its source live.
   const watchdog = setInterval(() => {
-    if (performance.now() - lastSample >= 5000) {
+    const now = performance.now()
+    if (now - lastSample >= 5000) {
       fail('No audio samples received. Check playback and audio capture permissions.')
+    } else if (waitingForSignal && now - started >= 5000) {
+      waitingForSignal = false
+      onSilence?.()
     }
   }, 1000)
   const unsubscribe = window.desktop.onSamples((source, bytes) => {

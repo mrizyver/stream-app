@@ -17,6 +17,7 @@ describe('local device history', () => {
     const prefs = new Preferences(disk)
     prefs.name = 'Alex'
     prefs.speakersMuted = true
+    prefs.shareSound = false
     prefs.layout = 'Sidebar'
     prefs.choose('output', 'speakers')
     prefs.choose('output', 'headphones')
@@ -26,6 +27,7 @@ describe('local device history', () => {
     const next = new Preferences(disk)
     expect(next.name).toBe('Alex')
     expect(next.speakersMuted).toBe(true)
+    expect(next.shareSound).toBe(false)
     expect(next.layout).toBe('Sidebar')
     expect(next.gain('mic:usb')).toBe(0.3)
     expect(next.history.mic).toEqual(['usb'])
@@ -33,7 +35,7 @@ describe('local device history', () => {
     expect(availableChoice(next.history.output, ['speakers'], '')).toBe('speakers')
     expect(availableChoice(next.history.output, [], '')).toBe('')
     expect(availableChoice(next.history.output, ['headphones', 'speakers'], '')).toBe('headphones')
-    expect(Object.keys(JSON.parse(disk.getItem(preferencesKey)!)).sort()).toEqual(['gains', 'history', 'layout', 'name', 'speakersMuted', 'videoSettings'])
+    expect(Object.keys(JSON.parse(disk.getItem(preferencesKey)!)).sort()).toEqual(['gains', 'history', 'layout', 'name', 'shareSound', 'speakersMuted', 'videoSettings'])
   })
 
   it('honors an explicit default and deduplicates history', () => {

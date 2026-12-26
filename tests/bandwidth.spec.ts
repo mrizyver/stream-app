@@ -352,11 +352,18 @@ test('silent P2P restores media and local mix after a 10-second UDP outage', asy
       await viewer.getByRole('button', {name: 'Test return'}).click()
       await checkRelayPath(relay, [sender, viewer])
       await checkAudio(viewer)
-      await viewer.getByRole('button', {name: 'Audio', exact: true}).click()
+      const participantAudio = viewer.getByRole('button', {name: 'Audio for Alex', exact: true})
+      const streamAudio = viewer.getByRole('button', {name: 'Stream audio for Alex', exact: true})
+      await viewer.locator('figure[aria-label=Alex]').hover()
+      await participantAudio.click()
       const mic = viewer.locator('[data-source="Mic B"]')
       const volume = viewer.getByLabel('Movie audio volume')
       await mic.getByRole('button', {name: 'Mute', exact: true}).click()
+      await viewer.keyboard.press('Escape')
+      await viewer.locator('figure[data-kind=share]').hover()
+      await streamAudio.click()
       await volume.fill('30')
+      await viewer.keyboard.press('Escape')
 
       const audioIsLive = async () => {
         const [incoming, returned] = await Promise.all([viewer, sender].map(page =>
@@ -388,8 +395,12 @@ test('silent P2P restores media and local mix after a 10-second UDP outage', asy
       console.log('Media recovery after UDP interruption (ms)', Math.round(elapsed))
       expect(elapsed).toBeLessThanOrEqual(15000)
       await expect(viewer.locator('video')).toHaveCount(2)
-      await expect(viewer.locator('[data-source]')).toHaveCount(3)
+      await viewer.locator('figure[aria-label=Alex]').hover()
+      await participantAudio.click()
       await expect(mic.getByRole('button', {name: 'Unmute', exact: true})).toBeVisible()
+      await viewer.keyboard.press('Escape')
+      await viewer.locator('figure[data-kind=share]').hover()
+      await streamAudio.click()
       await expect(volume).toHaveValue('30')
     }, relay)
   } finally {

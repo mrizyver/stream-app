@@ -24,6 +24,7 @@ type Outgoing = {
   stop: () => void
   input?: string
   audio?: AudioInput
+  stopCapture?: () => void
   muted: boolean
 }
 
@@ -307,15 +308,15 @@ export class Call {
     const audio = track.kind === 'audio' ? new AudioInput(this.context, track) : undefined
     if (input && audio) audio.gain.gain.value = this.preferences.gain(source.kind === 'app' ? 'app:' + source.label : input)
     const entry: Outgoing = {
-      source, track: audio?.track ?? track, input, audio, muted: false,
+      source, track: audio?.track ?? track, input, audio, muted: source.kind === 'system',
       stop: () => {
         track.onended = null
-        if (audio) audio.close(stop)
+        if (audio) audio.close(entry.stopCapture ?? stop)
         else if (stop) stop()
         else track.stop()
       },
     }
-    if (source.kind === 'mic' && this.microphonesMuted) entry.track.enabled = false
+    if (entry.muted || (source.kind === 'mic' && this.microphonesMuted)) entry.track.enabled = false
     this.outgoing.set(source.id, entry)
     track.onended = () => {
       if (source.kind === 'mic' && input) void this.recoverMic(source.id, track)
@@ -343,7 +344,7 @@ export class Call {
         return
       }
       entry.publication = publication
-      if (source.kind === 'mic' && this.microphonesMuted) await publication.mute()
+      if (entry.muted || (source.kind === 'mic' && this.microphonesMuted)) await publication.mute()
       this.changed()
     } catch (error) {
       this.remove(source.id)
@@ -351,7 +352,7 @@ export class Call {
     }
   }
 
-  async add(kind: 'mic' | 'camera' | 'app' | 'share', device: Device, preview?: MediaStreamTrack, allowPlayback = true) {
+  async add(kind: 'mic' | 'camera' | 'app' | 'share', device: Device, preview?: MediaStreamTrack, allowPlayback = true, shareSound = true) {
     if (this.closed) {
       preview?.stop()
       return
@@ -396,10 +397,30 @@ export class Call {
         throw Error('This microphone is already active.')
       }
       await this.publish(source, track, undefined, input)
-      if (kind === 'share' && allowPlayback) await this.enablePlayback(id)
+      if (kind === 'share' && this.outgoing.has(id)) {
+        await Promise.all([this.addStreamSound(id, shareSound), allowPlayback && this.enablePlayback(id)])
+      }
     } finally {
       this.starting.delete(pending)
     }
+  }
+
+  private async addStreamSound(pair: string, enabled: boolean) {
+    const id = crypto.randomUUID()
+    // Keep the same publication and receiver mix through mute and unmute.
+    const silent = this.context.createMediaStreamDestination().stream.getAudioTracks()[0]
+    await this.publish({id, kind: 'system', label: 'Stream sound', pair}, silent, undefined, 'system')
+    if (enabled && this.outgoing.has(id)) await this.mute(id)
+  }
+
+  async switchCamera(id: string, device: Device) {
+    const entry = this.outgoing.get(id)
+    if (!entry || entry.source.kind !== 'camera' || entry.input === 'camera:' + device.id) return
+    const track = await openDevice('camera', device.id, this.videoSettings)
+    if (this.outgoing.get(id) !== entry || this.closed) return track.stop()
+    this.remove(id)
+    await this.publish({...entry.source, label: track.label || device.label}, track, undefined, 'camera:' + device.id)
+    if (this.outgoing.has(id)) this.preferences.choose('camera', device.id)
   }
 
   private async recoverMic(id: string, ended: MediaStreamTrack) {
@@ -467,6 +488,8 @@ export class Call {
     const capture = await captureAudio(this.context, id, device.id, message => {
       this.remove(id)
       this.fail(message)
+    }, () => {
+      if (this.outgoing.has(id)) this.fail(device.label + ' is sending silence. Check playback and audio capture permissions.')
     })
     if (generation !== this.captureGeneration || this.closed) {
       capture.stop()
@@ -478,6 +501,33 @@ export class Call {
   async mute(id: string) {
     const entry = this.outgoing.get(id)
     if (!entry?.publication) return
+    if (entry.source.kind === 'system') {
+      if (entry.muted) {
+        if (this.starting.has(id)) return
+        this.starting.add(id)
+        try {
+          const capture = await captureAudio(this.context, id, 'system', message => {
+            if (this.outgoing.get(id) !== entry) return
+            entry.muted = true
+            entry.stopCapture = undefined
+            void this.applyMute(entry).catch(error => this.fail(error))
+            this.fail(message)
+            this.changed()
+          })
+          if (this.outgoing.get(id) !== entry) return capture.stop()
+          entry.audio!.replace(capture.track)
+          entry.stopCapture = capture.stop
+        } catch (error) {
+          if (this.outgoing.get(id) === entry) this.fail(error)
+          return
+        } finally {
+          this.starting.delete(id)
+        }
+      } else {
+        entry.stopCapture?.()
+        entry.stopCapture = undefined
+      }
+    }
     entry.muted = !entry.muted
     await this.applyMute(entry)
     this.changed()

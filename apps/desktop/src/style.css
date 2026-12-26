@@ -113,8 +113,29 @@ aside .row h3 { margin-right: auto }
   background: #3a2d28;
   border-color: #664534;
 }
-.controls button[aria-pressed=false]:nth-child(-n+3) { color: #ffaba2; background: #372526; border-color: #5e3d40 }
-.controls button[aria-pressed=true]:nth-child(-n+3) { background: #26303b; color: #f5f8ff; border-color: #364252 }
+.device-pair { display: flex; align-items: center; gap: 2px }
+.device-pair > button[aria-pressed=false], .controls > button[aria-pressed=false]:nth-child(3) {
+  color: #ffaba2; background: #372526; border-color: #5e3d40
+}
+.device-pair > button[aria-pressed=true], .controls > button[aria-pressed=true]:nth-child(3) {
+  background: #26303b; color: #f5f8ff; border-color: #364252
+}
+.controls .device-arrow { width: 24px; height: 34px; background: transparent; border: 0 }
+.device-arrow svg { width: 16px; height: 16px }
+.device-arrow:is(:hover, :popover-open), .device-arrow:has(+ :popover-open) { background: #232933; color: var(--accent) }
+.device-menu, .audio-menu {
+  position: fixed; inset: auto; margin: 0;
+  width: min(300px, 90vw); max-height: 75vh;
+  color: inherit; background: #1b2028; border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: 0 8px 28px #0008; padding: 14px;
+  position-area: top; position-try-fallbacks: flip-block;
+  margin-bottom: 8px;
+}
+.device-menu label + label { margin-top: 12px }
+.device-menu select { font-size: 13px; padding: 7px 9px }
+.device-menu button { margin-top: 10px }
+.audio-menu { position-area: top span-left; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline }
+.audio-menu .channel:last-child { margin-bottom: 0 }
 .controls button::after { left: 50%; right: auto; transform: translateX(-50%) }
 .controls .leave { background: #ca4e48; color: white; width: 52px; border-radius: 22px; border: 0; margin-left: 6px }
 .controls .leave:hover { background: #e25d55 }
@@ -133,24 +154,20 @@ aside .row h3 { margin-right: auto }
 #layouts button { border-radius: 10px }
 aside button::after, .preview-row button::after { top: auto; bottom: calc(100% + 6px) }
 aside .heading button::after { top: calc(100% + 6px); bottom: auto }
-.channel button::after, .tools button::after { left: 0; right: auto }
-.channel, .sender, .preview-control { position: relative }
-.tools small { overflow-wrap: anywhere; max-width: 100% }
+.channel button::after { left: 0; right: auto; top: auto; bottom: calc(100% + 6px) }
+.channel, .preview-control { position: relative }
 .preview-video { width: 100%; height: 100%; object-fit: contain }
+.preview-video, .stage [data-kind="person"] video, .floating-pip img { transform: scaleX(-1) }
 .heading { justify-content: space-between; margin-bottom: 16px }
 h2 { font-size: 17px }
 h3 { font-size: 15px; overflow-wrap: anywhere }
 section { border-top: 1px solid var(--line); padding-top: 18px }
 
 section { margin-top: 20px }
-.channel, .source, .tools { margin: 12px 0 }
+.channel { margin: 12px 0 }
 .channel { padding: 12px; border-radius: 10px; background: #101318 }
 .channel .row { margin-bottom: 8px }
 .row strong { flex: 1; overflow-wrap: anywhere; min-width: 0 }
-.source { flex-wrap: wrap; padding: 12px; background: #101318; border-radius: 10px }
-.source strong { flex-basis: 100% }
-.source input[type=range] { min-width: 50px }
-.source select { font-size: 13px; padding: 6px }
 .playback-grants small { display: block; margin: 6px 0 12px }
 .playback-grants .row { margin-top: 8px }
 .playback-grants button[aria-pressed=true] { color: var(--accent) }
@@ -160,8 +177,6 @@ section { margin-top: 20px }
 .channel select { font-size: 13px; padding: 6px 9px }
 input[type=range] { accent-color: var(--accent); flex: 1; padding: 0 }
 meter { width: 64px; height: 9px }
-.tools { flex-wrap: wrap }
-.tools select { width: auto; flex: 1; font-size: 13px }
 @media (max-width: 1000px) {
   .call-bar { padding: 0 }
   .room-info { gap: 4px; font-size: 13px }

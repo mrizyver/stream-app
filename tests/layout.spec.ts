@@ -47,6 +47,7 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await page.setViewportSize({width: 1230, height: 820})
   await button(host, 'Turn camera on').click()
   await button(host, 'Test movie').click()
+  await host.locator('figure[data-kind=share]').hover()
   await button(host, 'Playback access').click()
   const access = host.getByRole('group', {name: 'Playback access'})
   await expect(access).toBeVisible()
@@ -54,9 +55,15 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await expect(button(host, 'Allow playback control for Eli')).toBeVisible()
   await host.mouse.move(0, 0)
   await expect(access).toHaveScreenshot('playback-access.png', {scale: 'css', animations: 'disabled'})
-  await button(page, 'Audio').click()
+  await page.locator('figure[aria-label=Alex]').hover()
+  await button(page, 'Audio for Alex').click()
   await page.locator('[data-source="Mic B"]').getByRole('button', {name: 'Mute', exact: true}).click()
+  await page.keyboard.press('Escape')
+  await page.locator('figure[data-kind=share]').hover()
+  await button(page, 'Stream audio for Alex').click()
   await page.getByLabel('Movie audio volume').fill('30')
+  await page.keyboard.press('Escape')
+  await button(page, 'Audio devices').click()
   await page.evaluate(() => {
     const devices = navigator.mediaDevices
     Object.defineProperty(devices, 'enumerateDevices', {value: async () => [
@@ -65,10 +72,11 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
     devices.dispatchEvent(new Event('devicechange'))
   })
   await expect(page.getByLabel('Output', {exact: true}).locator('option').first()).toHaveText('Studio Headphones • USB Audio Interface')
+  await page.keyboard.press('Escape')
   const share = page.locator('figure[data-kind=share]')
   await expect(button(page, 'Playback access required')).toBeVisible()
   await expect(page.locator('figure[data-kind=person]')).toHaveCount(5)
-  await expect(page.locator('video')).toHaveCount(2)
+  await expect(page.locator('video')).toHaveCount(2, {timeout: 15000})
   await expect(page.locator('figure[data-speaking=true]')).toHaveAttribute('aria-label', 'Alex', {timeout: 15000})
   const freezeMedia = () => page.evaluate(() => {
     for (const video of document.querySelectorAll('video')) {
@@ -95,7 +103,7 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
     }
     for (const [index, meter] of [...document.querySelectorAll('meter')].entries()) {
       if (Object.hasOwn(meter, 'value')) continue
-      meter.value = [0.6, 0, 0.3][index]
+      meter.value = meter.closest('[data-source="Movie audio"]') ? 0.3 : [0.6, 0][index]
       Object.defineProperty(meter, 'value', {set() {}})
     }
   })
@@ -114,9 +122,10 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
       scale: 'css', animations: 'disabled', maxDiffPixels: 40,
     })
   }
-  await button(page, 'Turn sound off').press('Tab')
-  await expect(button(page, 'Share screen')).toBeFocused()
+  await share.hover()
+  await button(page, 'Stream audio for Alex').click()
   await screenshot('presentation-and-mixer.png')
+  await page.keyboard.press('Escape')
 
   // Keep the OS display size and Space transition out of the screenshot.
   // The actual fullscreen transition is exercised in the layout test below.
@@ -125,6 +134,7 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
     contents.removeAllListeners('enter-html-full-screen')
     contents.removeAllListeners('leave-html-full-screen')
   })
+  await share.hover()
   await button(page, 'Fullscreen').click()
   await expect(page.locator('.speaker-pip')).toBeVisible()
   await button(page, 'Resize speaker').press('Shift+Equal')
@@ -210,6 +220,7 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
     await button(guest, choice).click()
     await expect(stage).toHaveAttribute('data-layout', layout)
   }
+  await share.hover()
   await share.getByRole('button', {name: 'Fullscreen', exact: true}).click()
   await expect(stage).toHaveAttribute('data-layout', 'fullscreen')
   await expect.poll(() => guest.evaluate(() => !!document.fullscreenElement)).toBe(true)
@@ -237,8 +248,7 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
   expect((await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
 
-  await button(host, 'Sources').click()
-  await host.locator('[data-sending=Movie]').getByRole('button', {name: 'Remove'}).click()
+  await button(host, 'Stop sharing').click()
   await expect(stage).toHaveAttribute('data-layout', 'grid')
   await expect(pip).toHaveCount(0)
   await expect.poll(() => guest.evaluate(() => !!document.fullscreenElement)).toBe(false)
@@ -280,7 +290,7 @@ test('the picker and long capture errors leave the call bar inside a short windo
   await expect(bar).toBeInViewport({ratio: 1})
 })
 
-test('screen picker starts a video-only share without discovering audio apps', async ({openClient}) => {
+test('screen picker starts muted without discovering audio apps', async ({openClient}) => {
   const {client, page} = await openClient('Alex')
   await client.evaluate(({ipcMain}) => {
     for (const name of ['screens', 'apps', 'select-screen']) ipcMain.removeHandler(name)
@@ -311,9 +321,11 @@ test('screen picker starts a video-only share without discovering audio apps', a
   await expect(start).toBeEnabled()
   await expect(picker.getByRole('combobox')).toHaveCount(0)
   await expect(picker.getByRole('radio', {name: 'Presentation'})).toBeChecked()
+  await picker.getByRole('checkbox', {name: 'Share sound'}).uncheck()
   await start.click()
   await expect(picker).toHaveCount(0)
   await expect(page.locator('figure[data-kind=share]')).toBeVisible()
+  await expect(button(page, 'Unmute stream sound')).toBeVisible()
   expect(await client.evaluate(() => (globalThis as {discoveredApps?: boolean}).discoveredApps)).toBeUndefined()
   await button(page, 'Stop sharing').click()
   await expect(page.locator('figure[data-kind=share]')).toHaveCount(0)

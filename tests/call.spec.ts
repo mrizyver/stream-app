@@ -160,6 +160,8 @@ test('permission retry and canceled preview allow both active devices to carry i
     await watchCaptures(page)
     await button('Preview camera').click()
     await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
+    const mirrored = 'matrix(-1, 0, 0, 1, 0, 0)'
+    await expect(page.locator('video')).toHaveCSS('transform', mirrored)
     await button('Preview microphone').click()
     await page.waitForFunction(() => window.capturedTracks.length === 2)
     await page.getByLabel('Your name').fill('Alex')
@@ -173,6 +175,7 @@ test('permission retry and canceled preview allow both active devices to carry i
     await expect(button('Turn camera off')).toBeVisible()
     await expect(button('Mute microphones')).toBeVisible()
     await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
+    await expect(page.locator('video')).toHaveCSS('transform', mirrored)
     expect(await page.evaluate(() =>
       (document.querySelector('video')!.srcObject as MediaStream).getVideoTracks()[0] === window.capturedTracks[0]))
       .toBe(true)
@@ -185,7 +188,8 @@ test('permission retry and canceled preview allow both active devices to carry i
     await listener.getByLabel('Your name').fill('Bea')
     await listener.getByRole('button', {name: 'Join room', exact: true}).click()
     await expect(listener.locator('video')).toHaveJSProperty('videoWidth', 1280, {timeout: 15000})
-    await listener.getByRole('button', {name: 'Audio', exact: true}).click()
+    await expect(listener.locator('video')).toHaveCSS('transform', mirrored)
+    await openTileAudio(listener, 'Alex')
     await expect(listener.locator('[data-source]')).toHaveCount(1)
     await button('Leave').click()
     await expect(listener.locator('video, [data-source]')).toHaveCount(0)
@@ -223,8 +227,8 @@ test('repeated calls release live sources and reset host controls without losing
       await button('Turn camera on').click()
       await expect(page.locator('video')).toHaveJSProperty('videoWidth', 1280)
       await button('Turn microphone on').click()
-      await button('Sources').click()
-      await expect(page.locator('[data-sending]')).toHaveCount(2)
+      await expect(button('Turn camera off')).toBeVisible()
+      await expect(button('Mute microphones')).toBeVisible()
       await button('Leave').click()
       await expect(button('Preview camera')).toBeVisible()
       await expect(page.locator('video, meter')).toHaveCount(0)
@@ -244,7 +248,7 @@ test('repeated calls release live sources and reset host controls without losing
     await button('Call settings').click()
     await expect(button('End room')).toHaveCount(0)
     await expect(button('Replace invite')).toHaveCount(0)
-    await expect(page.locator('video, meter')).toHaveCount(0)
+    await expect(page.locator('video, meter:visible')).toHaveCount(0)
     await expect(page.getByRole('alert')).toHaveCount(0)
     await button('Leave').click()
     await expect(button('Preview microphone')).toBeVisible()
@@ -279,6 +283,14 @@ async function withPair(run: (host: Page, guest: Page, hostClient: ElectronAppli
   }
 }
 
+async function openTileAudio(page: Page, name: string, stream = false) {
+  const label = (stream ? 'Stream audio for ' : 'Audio for ') + name
+  const trigger = page.getByRole('button', {name: label, exact: true})
+  if (await page.locator(':popover-open').count()) await page.keyboard.press('Escape')
+  await page.locator('figure').filter({has: trigger}).hover()
+  await trigger.click()
+}
+
 async function expectMovingVideo(video: Locator) {
   await expect(video).toHaveCount(1)
   const frames = () => video.evaluate(element => (element as HTMLVideoElement).getVideoPlaybackQuality().totalVideoFrames)
@@ -286,7 +298,7 @@ async function expectMovingVideo(video: Locator) {
   await expect.poll(frames, {timeout: 15000}).toBeGreaterThan(initial + 2)
 }
 
-test('screen and app audio start and stop independently in either order', async () => {
+test('screen sound starts by default and a muted share waits for unmute before capture', async () => {
   await withPair(async (host, guest, hostClient) => {
     // Replace only the OS capture boundaries. The worklet, WebRTC and receiver mixer stay real.
     await hostClient.evaluate(({ipcMain}) => {
@@ -295,20 +307,26 @@ test('screen and app audio start and stop independently in either order', async 
       }
       ipcMain.handle('screens', () => ({ok: true, value: [{id: 'window:1:0', label: 'Presentation', thumbnail: ''}]}))
       ipcMain.handle('select-screen', () => ({ok: true}))
-      ipcMain.handle('apps', () => ({ok: true, value: [{id: '42', label: 'Player'}]}))
+      const capture = {starts: 0, active: false}
+      Object.assign(globalThis, {capture})
+      ipcMain.handle('apps', () => ({ok: false, error: 'Unexpected app discovery'}))
       const samples = new Float32Array(960 * 2)
       for (let frame = 0; frame < 960; frame++) {
         samples[frame * 2] = samples[frame * 2 + 1] = 0.16 * Math.sin(2 * Math.PI * 1100 * frame / 48000)
       }
       let timer: ReturnType<typeof setInterval>
       ipcMain.handle('start-capture', ({sender}, id: string, target: string) => {
-        if (target !== '42') return {ok: false, error: 'Unexpected app'}
+        if (target !== 'system') return {ok: false, error: 'Expected system audio'}
+        if (capture.active) return {ok: false, error: 'Duplicate capture'}
+        capture.starts++
+        capture.active = true
         timer = setInterval(() => sender.send('samples', id, samples.buffer), 20)
         sender.once('destroyed', () => clearInterval(timer))
         return {ok: true}
       })
       ipcMain.handle('stop-capture', () => {
         clearInterval(timer)
+        capture.active = false
         return {ok: true}
       })
     })
@@ -318,45 +336,66 @@ test('screen and app audio start and stop independently in either order', async 
       })
     })
     const button = (name: string) => host.getByRole('button', {name, exact: true})
-    const startScreen = async () => {
+    const capture = () => hostClient.evaluate(() =>
+      (globalThis as unknown as {capture: {starts: number; active: boolean}}).capture)
+    const startScreen = async (withSound: boolean) => {
       await button('Share screen').click()
       await host.getByRole('radio', {name: 'Presentation'}).check()
+      const sound = host.getByRole('checkbox', {name: /Share sound/})
+      if (withSound) await expect(sound).toBeChecked()
+      else await sound.uncheck()
       await button('Start sharing').click()
       await expectMovingVideo(guest.locator('video'))
+      await expect(guest.locator('video')).toHaveCSS('transform', 'none')
     }
     const expectAudio = async () => {
       await expect.poll(() => guest.evaluate(() => {
         const rows = window.probe()
-        return rows.length === 1 && rows[0].label === 'Player' && rows[0].playing && rows[0].tones[3] > 0.06
+        return rows.length === 1 && rows[0].label === 'Stream sound' && rows[0].playing && rows[0].tones[3] > 0.06
       }), {timeout: 12000}).toBe(true)
-    }
-    const startAudio = async () => {
-      await button('App audio').click()
-      await host.getByLabel('Application', {exact: true}).selectOption({label: 'Player'})
-      await button('Share app audio').click()
-      await expectAudio()
-    }
-    const stopAudio = async () => {
-      await host.locator('[data-sending="Player"]').getByRole('button', {name: 'Remove'}).click()
-      await expect.poll(() => guest.evaluate(() => window.probe().length)).toBe(0)
     }
     const stopScreen = async () => {
       await button('Stop sharing').click()
       await expect(guest.locator('video')).toHaveCount(0)
+      await expect.poll(() => guest.evaluate(() => window.probe().length)).toBe(0)
+      await expect.poll(async () => (await capture()).active).toBe(false)
     }
-    await button('Sources').click()
-    await startAudio()
-    await startScreen()
+    await startScreen(true)
+    await expectAudio()
+    await button('Mute stream sound').click()
+    await expect.poll(() => guest.evaluate(() => {
+      const rows = window.probe()
+      return rows.length === 1 && rows[0].rms < 0.0001
+    })).toBe(true)
+    await expectMovingVideo(guest.locator('video'))
+    await button('Unmute stream sound').click()
     await expectAudio()
     await stopScreen()
+    const starts = (await capture()).starts
+    await startScreen(false)
+    await expect(button('Unmute stream sound')).toBeVisible()
+    await expect.poll(() => guest.evaluate(() => {
+      const rows = window.probe()
+      return rows.length === 1 && rows[0].label === 'Stream sound' && rows[0].rms === 0
+    })).toBe(true)
+    expect(await capture()).toEqual({starts, active: false})
+    await button('Unmute stream sound').click()
     await expectAudio()
-    await stopAudio()
-    await startScreen()
-    await startAudio()
-    await expectMovingVideo(guest.locator('video'))
-    await stopAudio()
-    await expectMovingVideo(guest.locator('video'))
+    await button('Turn microphone on').click()
+    await button('Mute microphones').click()
+    await expect.poll(() => guest.evaluate(() => {
+      const rows = window.probe()
+      return rows.length === 2 && rows.some(row => row.tones[3] > 0.06) && rows.some(row => row.rms < 0.0001)
+    })).toBe(true)
+    await button('Audio devices').click()
+    await button('Turn microphones off').click()
+    await host.keyboard.press('Escape')
+    await expectAudio()
     await stopScreen()
+    await button('Share screen').click()
+    await expect(host.getByRole('checkbox', {name: /Share sound/})).not.toBeChecked()
+    await button('Cancel').click()
+    await expect(host.getByRole('alert')).toHaveCount(0)
   })
 })
 
@@ -373,8 +412,15 @@ test('simultaneous camera and microphone starts deliver a single live feed in ea
     }
     await Promise.all(pages.map(page => click(page, 'Turn camera on')))
     await Promise.all(pages.map(page => click(page, 'Turn microphone on')))
+    await click(host, 'Camera devices')
+    await expect(host.getByRole('combobox', {name: 'Camera', exact: true})).toBeEnabled()
+    await click(host, 'Audio devices')
+    await expect(host.getByRole('combobox', {name: 'Microphone', exact: true})).toBeEnabled()
+    await expect(host.getByRole('combobox', {name: 'Output', exact: true})).toBeEnabled()
+    await host.keyboard.press('Escape')
+    await expect(host.getByRole('button', {name: /^(Sources|Audio)$/})).toHaveCount(0)
     await Promise.all(pages.map(async page => {
-      await click(page, 'Audio')
+      await openTileAudio(page, page === host ? 'Bea' : 'Alex')
       await expect(page.locator('[data-source]')).toHaveCount(1)
       await expect(page.locator('figure[data-kind=person] video')).toHaveCount(2)
       await expectMovingVideo(remoteCamera(page))
@@ -460,6 +506,8 @@ test('silent room with independent mixes, recovery and five participants', async
   const panel = (page: Page, name: string) => page.getByRole('button', {name, exact: true}).click()
   const sending = (page: Page, label: string) => page.locator('[data-sending="' + label + '"]')
   const readings = (page: Page) => page.evaluate(() => window.probe())
+  const expectSources = (page: Page, count: number) =>
+    expect.poll(async () => (await readings(page)).length, {timeout: 15000}).toBe(count)
   async function signal(page: Page, label: string, tone: number) {
     await expect.poll(async () => {
       const row = (await readings(page)).find(item => item.label === label)
@@ -478,14 +526,13 @@ test('silent room with independent mixes, recovery and five participants', async
     expect(await clients[0].evaluate(() => (globalThis as {copiedLink?: string}).copiedLink)).toBe(invite)
     const first = await launch('Bea', invite)
     await sender.getByRole('button', {name: 'Test movie', exact: true}).click()
-    await panel(sender, 'Sources')
-    await expect(sending(sender, 'Movie')).toBeVisible({timeout: 15000})
+    await expect(sender.getByRole('button', {name: 'Stop sharing', exact: true})).toBeVisible({timeout: 15000})
     const second = await launch('Chris', invite)
-    await panel(first, 'Audio')
-    await panel(second, 'Audio')
+    await panel(first, 'Audio devices')
     const output = first.getByLabel('Output', {exact: true})
     if (await output.locator('option').count() > 1) {
       const device = await output.locator('option').nth(1).getAttribute('value')
+      await openTileAudio(first, 'Alex')
       await channel(first, 'Mic A').getByRole('combobox').selectOption({index: 1})
       await expect.poll(async () => (await readings(first)).find(item => item.label === 'Mic A')?.sink).toBe(device)
       expect((await readings(first)).find(item => item.label === 'Mic B')?.sink).toBe('')
@@ -503,6 +550,7 @@ test('silent room with independent mixes, recovery and five participants', async
       })
       await expect.poll(async () => (await readings(first)).find(item => item.label === 'Mic A')?.sink).toBe(device)
     }
+    await first.keyboard.press('Escape')
     for (const listener of [first, second]) {
       await expect.poll(() => listener.locator('video').evaluate(video => (video as HTMLVideoElement).videoWidth), {timeout: 15000})
         .toBeGreaterThan(0)
@@ -541,16 +589,22 @@ test('silent room with independent mixes, recovery and five participants', async
     await expect.poll(async () => (await readings(first)).every(item => item.rms === 0)).toBe(true)
     await first.getByRole('button', {name: 'Turn sound on', exact: true}).click()
     await signal(first, 'Mic A', 0)
+    await openTileAudio(first, 'Alex')
     await channel(first, 'Mic B').getByRole('button', {name: 'Mute', exact: true}).click()
+    await openTileAudio(first, 'Alex', true)
     await channel(first, 'Movie audio').getByRole('slider').fill('30')
+    await first.keyboard.press('Escape')
     await first.evaluate(() => window.reconnect())
     await expect(first.getByText('connected · 3 people', {exact: true})).toBeVisible({timeout: 15000})
+    await openTileAudio(first, 'Alex')
     await expect(channel(first, 'Mic B')).toHaveCount(1)
     await expect(channel(first, 'Mic B').getByRole('button', {name: 'Unmute', exact: true})).toBeVisible()
+    await openTileAudio(first, 'Alex', true)
     await expect(channel(first, 'Movie audio').getByRole('slider')).toHaveValue('30')
-    await sending(sender, 'Movie audio').getByRole('button', {name: 'Mute', exact: true}).click()
+    await panel(sender, 'Mute stream sound')
+    await openTileAudio(second, 'Alex', true)
     await expect(channel(second, 'Movie audio').getByText('Muted by sender')).toBeVisible()
-    await sending(sender, 'Movie audio').getByRole('button', {name: 'Unmute', exact: true}).click()
+    await panel(sender, 'Unmute stream sound')
     await expect(channel(first, 'Movie audio').getByText('Muted by sender')).toHaveCount(0)
     await expect.poll(async () => {
       const a = await readings(first)
@@ -561,16 +615,19 @@ test('silent room with independent mixes, recovery and five participants', async
       return ratio > 0.25 && ratio < 0.35 && volume(a, 'Mic B') < 0.0001 &&
         volume(b, 'Mic B') > 0.06 && volume(a, 'Mic A') > 0.06
     }).toBe(true)
-    await sending(sender, 'Movie').getByRole('button', {name: 'Remove', exact: true}).click()
-    await expect(channel(first, 'Movie audio')).toHaveCount(0)
+    await panel(sender, 'Stop sharing')
+    await expectSources(first, 2)
     await expect(first.locator('video')).toHaveCount(0)
     await signal(first, 'Mic A', 0)
+    await openTileAudio(sender, 'You')
     await sending(sender, 'Mic A').getByRole('slider').fill('50')
     await expect.poll(async () => (await readings(first)).find(item => item.label === 'Mic A')?.rms ?? 0)
       .toBeGreaterThan(0.04)
     await expect.poll(async () => (await readings(first)).find(item => item.label === 'Mic A')?.rms ?? 1)
       .toBeLessThan(0.07)
     await sending(sender, 'Mic B').getByRole('button', {name: 'Mute', exact: true}).click()
+    await sender.keyboard.press('Escape')
+    await openTileAudio(second, 'Alex')
     await sender.getByRole('button', {name: 'Mute microphones', exact: true}).click()
     await expect(channel(second, 'Mic A').getByText('Muted by sender')).toBeVisible()
     await sender.getByRole('button', {name: 'Unmute microphones', exact: true}).click()
@@ -581,12 +638,35 @@ test('silent room with independent mixes, recovery and five participants', async
       try {
         const [ready] = await once(player.stdout, 'data', {signal: AbortSignal.timeout(5000)})
         expect(ready.toString().trim()).toBe('BlackHole 2ch')
-        await expect.poll(async () => (await sender.evaluate(() => window.desktop.listApps()))
-          .filter(app => app.label === 'virtual-player').map(app => app.id)).toEqual([String(player.pid)])
-        await sender.getByRole('button', {name: 'App audio', exact: true}).click()
-        await sender.getByLabel('Application', {exact: true}).selectOption({label: 'virtual-player'})
-        await sender.getByRole('button', {name: 'Share app audio', exact: true}).click()
-        await signal(second, 'virtual-player', 0)
+        // Only the restricted helper can feed system audio into an automated call.
+        await clients[0].evaluate(({app, ipcMain}, pid) => {
+          for (const name of ['screens', 'select-screen', 'start-capture', 'stop-capture']) ipcMain.removeHandler(name)
+          ipcMain.handle('screens', () => ({ok: true, value: [{id: 'window:1:0', label: 'Presentation', thumbnail: ''}]}))
+          ipcMain.handle('select-screen', () => ({ok: true}))
+          const {spawn} = process.getBuiltinModule('node:child_process')!
+          let helper: ReturnType<typeof spawn> | undefined
+          ipcMain.handle('start-capture', ({sender}, id: string, target: string) => {
+            if (target !== 'system' || helper) return {ok: false, error: 'Unexpected capture'}
+            helper = spawn(app.getAppPath() + '/native/macos/test-capture', ['capture', 'system', String(process.pid), pid])
+            helper.stdout!.on('data', (data: Buffer) => sender.send('samples', id, Uint8Array.from(data).buffer))
+            sender.once('destroyed', () => helper?.kill())
+            return {ok: true}
+          })
+          ipcMain.handle('stop-capture', () => {
+            helper?.kill()
+            helper = undefined
+            return {ok: true}
+          })
+        }, String(player.pid))
+        await sender.evaluate(() => {
+          Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+            value: () => navigator.mediaDevices.getUserMedia({video: true}),
+          })
+        })
+        await panel(sender, 'Share screen')
+        await sender.getByRole('radio', {name: 'Presentation'}).check()
+        await panel(sender, 'Start sharing')
+        await signal(second, 'Stream sound', 0)
         const callPlayer = await clients[0].evaluate(async ({app}) => {
           const child = process.getBuiltinModule('node:child_process')!.spawn(
             app.getAppPath() + '/native/macos/virtual-player', ['1100'])
@@ -602,33 +682,35 @@ test('silent room with independent mixes, recovery and five participants', async
           process.env.ROOMTONE_UNRESTRICTED_TEST === '1' ? 'unrestricted' : 'restricted',
         ], {timeout: 15000})
         console.log(stdout.trim())
-        await sending(sender, 'virtual-player').getByRole('button', {name: 'Remove', exact: true}).click()
-        await expect(channel(second, 'virtual-player')).toHaveCount(0)
+        await panel(sender, 'Stop sharing')
+        await expectSources(second, 2)
       } finally {
         player.stdin.end()
       }
     }
-    await panel(first, 'Sources')
-    await first.getByRole('button', {name: 'Stop all', exact: true}).click()
-    await panel(first, 'Audio')
-    await sender.getByRole('button', {name: 'Stop all', exact: true}).click()
-    await expect(second.locator('[data-source]')).toHaveCount(0)
+    for (const page of [first, sender]) {
+      await panel(page, 'Audio devices')
+      await panel(page, 'Turn microphones off')
+      await page.keyboard.press('Escape')
+    }
+    await expectSources(second, 0)
     await sender.getByRole('button', {name: 'Turn camera on', exact: true}).click()
     await expect.poll(() => second.locator('video').evaluate(video => (video as HTMLVideoElement).videoWidth), {timeout: 15000})
       .toBeGreaterThan(0)
     await sender.getByRole('button', {name: 'Turn microphone on', exact: true}).click()
-    await expect(second.locator('[data-source]')).toHaveCount(1)
-    await expect(sender.locator('[data-sending]')).toHaveCount(2)
+    await expectSources(second, 1)
+    await expect(sender.getByRole('button', {name: 'Mute microphones', exact: true})).toBeVisible()
     await sender.getByRole('button', {name: 'Turn camera off', exact: true}).click()
     await expect(second.locator('video')).toHaveCount(0)
-    await expect(second.locator('[data-source]')).toHaveCount(1)
+    await expectSources(second, 1)
+    await panel(sender, 'Audio devices')
     await sender.getByRole('button', {name: 'Turn microphones off', exact: true}).click()
-    await expect(second.locator('[data-source]')).toHaveCount(0)
+    await sender.keyboard.press('Escape')
+    await expectSources(second, 0)
     await expect(second.locator('video')).toHaveCount(0)
-    await expect(second.locator('[data-source]')).toHaveCount(0)
     await panel(sender, 'Call settings')
     await sender.getByRole('button', {name: 'Replace invite', exact: true}).click()
-    await panel(sender, 'Sources')
+    await panel(sender, 'Call settings')
     await expect.poll(async () => sender.evaluate(() => window.testInvite)).not.toBe(invite)
     const replacement = await sender.evaluate(() => window.testInvite)
     const tryJoin = (code: string) => sender.evaluate(async link => {
@@ -645,8 +727,6 @@ test('silent room with independent mixes, recovery and five participants', async
     await expect(first.getByText('connected · 5 people', {exact: true})).toBeVisible()
     expect(await tryJoin(replacement)).toContain('five participants')
     const participants = [sender, first, second, fourth, fifth]
-    await panel(fourth, 'Audio')
-    await panel(fifth, 'Audio')
     for (const page of participants) {
       // Five local clients encode 20 camera streams. Use the low-bandwidth
       // profile here; the dedicated three-client test checks 720p and 1080p.
@@ -654,17 +734,15 @@ test('silent room with independent mixes, recovery and five participants', async
       await page.getByLabel('Camera resolution').selectOption('480')
       await page.getByLabel('Frame rate').selectOption('15')
       await page.getByLabel('Adjust quality to connection').uncheck()
-      await panel(page, page === sender ? 'Sources' : 'Audio')
+      await panel(page, 'Call settings')
       await page.getByRole('button', {name: 'Turn camera on', exact: true}).click()
       await expect(page.locator('figure[data-kind=person] video').first()).toBeVisible()
       await page.getByRole('button', {name: 'Test return', exact: true}).click()
     }
     await sender.getByRole('button', {name: 'Test movie', exact: true}).click()
-    await expect(sender.locator('[data-sending]')).toHaveCount(6, {timeout: 15000})
-    await panel(sender, 'Audio')
     for (const page of participants) {
       await expect(page.locator('video')).toHaveCount(6, {timeout: 15000})
-      await expect(page.locator('[data-source]')).toHaveCount(page === sender ? 4 : 7, {timeout: 15000})
+      await expectSources(page, page === sender ? 4 : 7)
     }
     await signal(fifth, 'Movie audio', 2)
     if (soakSeconds) {
@@ -688,7 +766,7 @@ test('silent room with independent mixes, recovery and five participants', async
         console.log('Audio and video samples', sample.pulses.length, sample.flashes.length,
           'matched', offsets.length, 'video minus audio (ms)', offsets.map(Math.round))
         await expect(fifth.locator('video')).toHaveCount(6)
-        await expect(fifth.locator('[data-source]')).toHaveCount(7)
+        await expectSources(fifth, 7)
         await signal(fifth, 'Movie audio', 2)
         const memory = await Promise.all(clients.map(client => client.evaluate(({app}) =>
           Math.round(app.getAppMetrics().reduce((sum, item) => sum + item.memory.workingSetSize, 0) / 1024))))
@@ -700,10 +778,13 @@ test('silent room with independent mixes, recovery and five participants', async
       console.log('Absolute movie offset p95 (ms)', p95, 'samples', measurements.length)
       expect.soft(p95).toBeLessThanOrEqual(100)
     }
-    await panel(sender, 'Sources')
-    await sender.getByRole('button', {name: 'Stop all', exact: true}).click()
+    await panel(sender, 'Stop sharing')
+    await panel(sender, 'Turn camera off')
+    await panel(sender, 'Audio devices')
+    await panel(sender, 'Turn microphones off')
+    await sender.keyboard.press('Escape')
     await expect(fifth.locator('video')).toHaveCount(4)
-    await expect(fifth.locator('[data-source]')).toHaveCount(3)
+    await expectSources(fifth, 3)
     await panel(sender, 'Call settings')
     await sender.getByRole('button', {name: 'End room', exact: true}).click()
     await expect(fourth.getByText('Join a call')).toBeVisible()

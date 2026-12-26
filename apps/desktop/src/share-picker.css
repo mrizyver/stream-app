@@ -76,6 +76,7 @@
   padding: 2px;
 }
 .share-footer { border-top: 1px solid var(--line) }
+.share-options { display: grid; gap: 8px }
 .playback-consent { display: flex; align-items: center; color: inherit; cursor: pointer }
 .playback-consent input { width: 17px; height: 17px; accent-color: var(--accent) }
 .playback-consent small { display: block }

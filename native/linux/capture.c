@@ -210,6 +210,12 @@ static void removed(void *data, uint32_t id) {
     for (int i = 0; i < MAX_SOURCES; i++) {
         struct client *client = &clients[i];
         if (client->proxy && client->id == id) {
+            for (int j = 0; j < MAX_SOURCES; j++) {
+                if (sources[j].proxy && sources[j].client_id == id) {
+                    stop_source(&sources[j]);
+                    sources[j].client_id = 0;
+                }
+            }
             spa_hook_remove(&client->hook);
             pw_proxy_destroy((struct pw_proxy *)client->proxy);
             client->proxy = NULL;
@@ -292,6 +298,8 @@ static void mix(void *data, uint64_t expirations) {
         for (size_t j = 0; j < source->count; j++) out[j] += source->samples[j];
         source->count = 0;
     }
+    // Keep an idle system tap alive while the player is paused.
+    if (system_audio && !count) count = 480 * 2;
     for (size_t i = 0; i < count; i++) out[i] = SPA_CLAMP(out[i], -1.0f, 1.0f);
     if (count && write(STDOUT_FILENO, out, count * sizeof(float)) != (ssize_t)(count * sizeof(float)))
         fail("Audio output disconnected or blocked");
