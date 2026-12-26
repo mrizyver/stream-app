@@ -191,6 +191,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     if (display && surface) {
       const {stdout} = await promisify(execFile)('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
         $ErrorActionPreference = 'Stop'
+        Write-Output 'Starting Windows desktop check'
         $sessionId = (Get-Process -Id $PID).SessionId
         $session = (qwinsta.exe | Select-String ('[ ]' + $sessionId + '[ ]')).Line
         Write-Output "Session state: $($session -match 'Active')"
@@ -220,9 +221,11 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         $probe = @(Get-Process chrome | Where-Object { $_.MainWindowTitle -like '${title}*' })
         if ($probe.Count -ne 1) { throw 'Expected one visible browser test window' }
         $window = $probe[0].MainWindowHandle
+        Write-Output "Window handle available: $($window -ne [IntPtr]::Zero)"
         [uint32]$owner = 0
         $browserThread = [TestWindow]::GetWindowThreadProcessId($window, [ref]$owner)
         $input = [TestWindow]::OpenInputDesktop(0, $false, 1)
+        Write-Output "Input desktop available: $($input -ne [IntPtr]::Zero)"
         try {
           $browserDesktop = [TestWindow]::Desktop([TestWindow]::GetThreadDesktop($browserThread))
           $inputDesktop = [TestWindow]::Desktop($input)
@@ -249,7 +252,10 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
             Start-Sleep -Milliseconds 150
           }
         } finally { $graphics.Dispose(); $image.Dispose() }
-      `])
+      `], {windowsHide: true}).catch(error => {
+        console.log('Desktop check error', error.stderr || error.message)
+        return {stdout: error.stdout || ''}
+      })
       console.log('Windows desktop', stdout.trim().split(/\r?\n/))
       console.log('Browser paint', await source.evaluate(() => getComputedStyle(document.body).backgroundColor))
       console.log('Chrome tabs', source.context().pages().length)
