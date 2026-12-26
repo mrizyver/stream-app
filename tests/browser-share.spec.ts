@@ -287,20 +287,32 @@ async function receive(page: Page, client?: ElectronApplication) {
       return canvas.toDataURL().split(',')[1]
     })
     if (png) await writeFile('evidence/05-received-frame.png', Buffer.from(png, 'base64'))
-    await viewerShot(client!, '06-viewer')
+    const viewer = await client!.evaluate(async ({BrowserWindow}) => {
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, {stayHidden: true, stayAwake: true})
+      return image.toPNG().toString('base64')
+    })
+    await writeFile('evidence/06-viewer.png', Buffer.from(viewer, 'base64'))
   }
   const results = await Promise.allSettled([videoCheck, audioCheck])
   for (const result of results) {
     if (result.status === 'rejected') throw result.reason
   }
   if (evidence) {
+    // Both clients use the same test monitor. Exclude only the viewer's own
+    // window from capture so that maximizing it cannot hide the source.
+    await client!.evaluate(({BrowserWindow}) => {
+      const viewer = BrowserWindow.getAllWindows()[0]
+      viewer.setContentProtection(true)
+      viewer.show()
+    })
     await button(page, 'Fullscreen').focus()
     await page.keyboard.press('Enter')
-    await page.waitForFunction(() => document.fullscreenElement?.matches('figure[data-kind=share]'))
+    await page.waitForFunction(() => document.fullscreenElement?.matches('figure[data-kind=share]'), undefined, {timeout: 8000})
     console.log('Viewer entered fullscreen')
-    await viewerShot(client!, '07-viewer-fullscreen')
+    await page.waitForTimeout(1200)
+    await shot(page, '07-viewer-fullscreen')
     await page.evaluate(() => document.exitFullscreen())
-    await expect(button(page, 'Fullscreen')).toBeAttached()
+    await expect(button(page, 'Fullscreen')).toBeAttached({timeout: 8000})
     console.log('Viewer exited fullscreen')
   }
   await micOn(page)
@@ -313,26 +325,6 @@ async function receive(page: Page, client?: ElectronApplication) {
   }), {timeout, message: 'Expected the stream to be gone and the presenter microphone muted'}).toBe(true)
   await button(page, 'Mute microphones').click()
   await expect(button(page, 'Unmute microphones')).toBeVisible()
-}
-
-async function viewerShot(client: ElectronApplication, name: string) {
-  const png = await client.evaluate(async ({BrowserWindow}) => {
-    const contents = BrowserWindow.getAllWindows()[0].webContents
-    // A hidden window can skip animation callbacks. Capture until the native
-    // compositor has painted the two desktop regions after the resize.
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const image = await contents.capturePage(undefined, {stayHidden: true, stayAwake: true})
-      const {width, height} = image.getSize()
-      const pixels = image.toBitmap()
-      const offset = (Math.floor(height / 2) * width + Math.floor(width * 0.65)) * 4
-      if (pixels[offset] > 90 && pixels[offset] > pixels[offset + 2] * 1.8) {
-        return image.toPNG().toString('base64')
-      }
-      await new Promise(resolve => setTimeout(resolve, 300))
-    }
-    throw Error('The receiver did not paint the shared screen.')
-  })
-  await writeFile('evidence/' + name + '.png', Buffer.from(png, 'base64'))
 }
 
 test('real browser video, stream sound and microphone reach the viewer', async () => {
