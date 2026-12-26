@@ -187,7 +187,8 @@ test('permission retry and canceled preview allow both active devices to carry i
     const listener = await guest.firstWindow()
     await listener.getByLabel('Your name').fill('Bea')
     await listener.getByRole('button', {name: 'Join room', exact: true}).click()
-    await expect(listener.locator('video')).toHaveJSProperty('videoWidth', 1280, {timeout: 15000})
+    // The encoder can adapt the received resolution independently of the local preview.
+    await expectMovingVideo(listener.locator('video'))
     await expect(listener.locator('video')).toHaveCSS('transform', 'none')
     await openTileAudio(listener, 'Alex')
     await expect(listener.locator('[data-source]')).toHaveCount(1)

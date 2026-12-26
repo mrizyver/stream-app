@@ -28,7 +28,7 @@ export class Peer {
   private path = ''
   private inbound = new Map<string, {bytes: number; unchanged: number}>()
   private readonly senders = new Map<Publication, RTCRtpSender>()
-  private readonly devices: Record<'camera' | 'mic', RTCRtpSender>
+  private readonly devices: Partial<Record<'camera' | 'mic', RTCRtpSender>> = {}
   private readonly streams = new Map<string, MediaStream>()
   private readonly received = new Map<string, RTCRtpReceiver>()
   private readonly delays = new Map<RTCRtpReceiver, number>()
@@ -58,11 +58,11 @@ export class Peer {
       bundlePolicy: 'max-bundle',
     })
     const pc = this.connection
-    // Negotiate personal media once. Replacing a device's track then leaves
-    // the other sender and its receiver graph out of subsequent SDP exchanges.
-    this.devices = {
-      camera: pc.addTransceiver('video', {direction: 'sendrecv'}).sender,
-      mic: pc.addTransceiver('audio', {direction: 'sendrecv'}).sender,
+    // Only the impolite peer reserves empty slots. The answering peer adopts
+    // those same transceivers so a simultaneous offer cannot strand a sender.
+    if (!polite) {
+      this.devices.camera = pc.addTransceiver('video', {direction: 'sendrecv'}).sender
+      this.devices.mic = pc.addTransceiver('audio', {direction: 'sendrecv'}).sender
     }
     pc.onicecandidate = event => {
       if (event.candidate && !this.closed) this.send({candidate: event.candidate.toJSON()})
@@ -157,7 +157,10 @@ export class Peer {
             await pc.addIceCandidate(candidate)
           }
         }
-        if (data.description.type === 'offer') await this.describe('answer')
+        if (data.description.type === 'offer') {
+          this.adoptDevices()
+          await this.describe('answer')
+        }
         await this.applyPlan()
       } else if (data.candidate) {
         if (pc.remoteDescription && !this.ignoredOffer) await pc.addIceCandidate(data.candidate)
@@ -167,6 +170,19 @@ export class Peer {
         this.receiveSources()
       }
     })
+  }
+
+  private adoptDevices() {
+    for (const kind of ['camera', 'mic'] as const) {
+      if (this.devices[kind]) continue
+      const media = kind === 'camera' ? 'video' : 'audio'
+      const slot = this.connection.getTransceivers().find(item =>
+        item.mid !== null && !item.sender.track && item.direction === 'recvonly' &&
+        item.receiver.track.kind === media)
+      if (!slot) continue
+      slot.direction = 'sendrecv'
+      this.devices[kind] = slot.sender
+    }
   }
 
   private receiveSources() {
@@ -240,6 +256,14 @@ export class Peer {
     const kind = entry.source.kind
     if (kind === 'camera' || kind === 'mic') {
       const sender = this.devices[kind]
+      if (!sender) {
+        // A live device can arrive before the first offer, or from a peer
+        // without reserved slots. addTrack permits matching an incoming offer.
+        const active = this.connection.addTrack(entry.track)
+        this.devices[kind] = active
+        this.senders.set(entry, active)
+        return this.refresh()
+      }
       if (![...this.senders.values()].includes(sender)) {
         this.senders.set(entry, sender)
         return this.queue(async () => {
