@@ -73,7 +73,7 @@ jobs:
           ROOMTONE_MONITOR_EVIDENCE: '1'
         shell: pwsh
         run: |
-          $watch = Start-Job -FilePath ./tests/windows-display.ps1 -ArgumentList $true
+          $watch = Start-Job -ScriptBlock { ./tests/windows-display.ps1 -Watch }
           try {
             npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
             $result = $LASTEXITCODE
@@ -87,7 +87,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: roomtone-monitor4
+          name: roomtone-monitor5
           path: evidence/*.png
           retention-days: 3
           if-no-files-found: warn

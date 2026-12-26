@@ -11,9 +11,11 @@ if ($Watch) {
         [System.Windows.Automation.AutomationElement]::NameProperty, 'Windows Security')
     $cancel = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel')
-    for ($i = 0; $i -lt 60; $i++) {
+    $electron = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, 'Electron')
+    for ($i = 0; $i -lt 360; $i++) {
         $prompt = $root.FindFirst('Children', $condition)
-        if ($prompt) {
+        if ($prompt -and $prompt.FindFirst('Descendants', $electron)) {
             $button = $prompt.FindFirst('Descendants', $cancel)
             if ($button) {
                 $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -30,11 +32,13 @@ $session = (Get-Process -Id $PID).SessionId
 $setup = @(Get-CimInstance Win32_Process -Filter "Name='WWAHost.exe' AND SessionId=$session")
 foreach ($hostProcess in $setup) {
     $parent = Get-Process -Id $hostProcess.ParentProcessId -ErrorAction SilentlyContinue
-    if ($parent.Name -eq 'UserOOBEBroker') {
+    Write-Host "Web app host parent: $($parent.Name)"
+    if ($parent.Name -eq 'UserOOBEBroker' -or $hostProcess.CommandLine -match 'OOBE|CloudExperienceHost') {
         Write-Host 'Closing the first-logon welcome page'
         Stop-Process -Id $hostProcess.ProcessId
     }
 }
+Write-Host "Web app hosts: $($setup.Count)"
 foreach ($app in Get-Process -Name SystemPropertiesPerformance, SystemPropertiesAdvanced -ErrorAction SilentlyContinue) {
     if ($app.SessionId -eq $session) { [void]$app.CloseMainWindow() }
 }

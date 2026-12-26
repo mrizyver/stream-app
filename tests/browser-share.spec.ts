@@ -95,6 +95,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     const source = await context.newPage()
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
+    let side: Page | undefined
     if (evidence) {
       const session = await context.newCDPSession(source)
       const {windowId} = await session.send('Browser.getWindowForTarget')
@@ -102,7 +103,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       const half = Math.floor(screen.width / 2)
       const size = {top: 0, width: half, height: screen.height}
       await session.send('Browser.setWindowBounds', {windowId, bounds: {...size, left: 0}})
-      const side = await (await browser.newContext({viewport: null})).newPage()
+      side = await (await browser.newContext({viewport: null})).newPage()
       await side.setContent('<body style="background:#1564e8;color:white;font:36px sans-serif"><h2>Second window</h2></body>')
       const second = await side.context().newCDPSession(side)
       const other = await second.send('Browser.getWindowForTarget')
@@ -174,15 +175,17 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           win.webContents.setBackgroundThrottling(false)
           win.hide()
         })
-        if (!evidence) {
-        const session = await source.context().newCDPSession(source)
-        const {windowId} = await session.send('Browser.getWindowForTarget')
-        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
-        await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
-        await source.bringToFront()
+        if (side) {
+          await side.bringToFront()
+        } else {
+          const session = await source.context().newCDPSession(source)
+          const {windowId} = await session.send('Browser.getWindowForTarget')
+          await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'normal'}})
+          await session.send('Browser.setWindowBounds', {windowId, bounds: {windowState: 'fullscreen'}})
         }
+        await source.bringToFront()
       }
-      await button(source, 'Play test signal').click()
+      if (tabAudio || windowFullscreen) await button(source, 'Play test signal').click()
       if (windowFullscreen) {
         await expect.poll(() => source.evaluate(() => !!document.fullscreenElement)).toBe(true)
       }
@@ -272,7 +275,7 @@ async function receive(page: Page, client?: ElectronApplication) {
     })
     if (png) await writeFile('evidence/05-received-frame.png', Buffer.from(png, 'base64'))
     const viewer = await client!.evaluate(async ({BrowserWindow}) => {
-      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage()
+      const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(undefined, {stayHidden: true, stayAwake: true})
       return image.toPNG().toString('base64')
     })
     await writeFile('evidence/06-viewer.png', Buffer.from(viewer, 'base64'))
@@ -282,8 +285,14 @@ async function receive(page: Page, client?: ElectronApplication) {
     if (result.status === 'rejected') throw result.reason
   }
   if (evidence) {
-    await button(page, 'Fullscreen').evaluate((element: HTMLButtonElement) => element.click())
-    await expect(button(page, 'Exit fullscreen')).toBeAttached()
+    await client!.evaluate(({BrowserWindow}) => {
+      const viewer = BrowserWindow.getAllWindows()[0]
+      viewer.setContentProtection(true)
+      viewer.show()
+    })
+    await button(page, 'Fullscreen').focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.fullscreenElement?.matches('figure[data-kind=share]'))
     const viewer = await client!.evaluate(async ({BrowserWindow}) => {
       const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage()
       return image.toPNG().toString('base64')
