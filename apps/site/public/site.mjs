@@ -20,15 +20,15 @@ for (const card of cards) {
 }
 
 function showRelease({ tag, files }) {
-  const base = `${releases}/${tag}`
-  notes.href = base
+  const base = `${releases}/download/${tag}/`
+  notes.href = `${releases}/tag/${tag}`
   notes.firstChild.textContent = 'Release notes '
-  document.querySelector('#sums').href = base + '/downloads/SHA256SUMS'
+  document.querySelector('#sums').href = base + 'SHA256SUMS'
   for (const card of cards) {
     const format = card.dataset.format
     const file = files.find(item => item.name.endsWith('.' + format))
     const link = document.createElement('a')
-    link.href = base + '/downloads/' + file.name
+    link.href = base + file.name
     link.textContent = 'Download ' + format.toUpperCase()
     link.setAttribute('aria-label', link.textContent + ' for ' + card.querySelector('h3').textContent)
     const size = document.createElement('small')

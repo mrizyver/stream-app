@@ -1,4 +1,4 @@
-export const releases = 'https://gitlab.com/izyver/stream-app/-/releases'
+export const releases = 'https://github.com/mrizyver/stream-app/releases'
 
 const targets = [
   ['mac', 'arm64', 'dmg'],

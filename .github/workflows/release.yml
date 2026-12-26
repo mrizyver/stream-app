@@ -1,0 +1,171 @@
+name: Roomtone installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this version to GitHub Releases after verifying all installers
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: roomtone-installers
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+      - id: version
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "${{ inputs.publish }}" == true ]]; then
+            [[ "$GITHUB_REF" == "refs/tags/v$version" ]]
+          fi
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Confirm the packaged app targets the hosted room service
+        run: |
+          npm run build
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import remote from './deploy/cloudflare/remote.json' with { type: 'json' }
+          const { roomServer } = remote
+          if (!roomServer?.startsWith('https://') || new URL(roomServer).origin !== roomServer ||
+              !readFileSync('dist/main.cjs', 'utf8').includes(roomServer)) {
+            throw new Error('The desktop build must include the configured HTTPS room server.')
+          }
+          JS
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: mac-arm64
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: windows-2025
+            target: win-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+      - run: npm ci
+      - name: Build Apple silicon installer
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          bash native/macos/build.sh
+          npm run package -- --mac --arm64 --config.mac.identity=- \
+            --config.artifactName="Roomtone-$VERSION-mac-arm64.dmg"
+          codesign --verify --deep --strict out/mac-arm64/Roomtone.app
+          hdiutil verify "out/Roomtone-$VERSION-mac-arm64.dmg"
+      - name: Build Debian and RPM packages
+        if: runner.os == 'Linux'
+        env:
+          HOMEPAGE: ${{ vars.ROOMTONE_HOMEPAGE }}
+          MAINTAINER: ${{ vars.ROOMTONE_MAINTAINER }}
+        run: |
+          [[ "$HOMEPAGE" =~ ^https://[^[:space:]]+$ && "$MAINTAINER" == *"@"* ]]
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libglib2.0-dev rpm
+          make -C native/linux
+          npm run package -- --linux --x64 \
+            --config.extraMetadata.homepage="$HOMEPAGE" --config.linux.maintainer="$MAINTAINER" \
+            --config.artifactName="Roomtone-$VERSION-linux-x64.\${ext}"
+          dpkg-deb --contents "out/Roomtone-$VERSION-linux-x64.deb" | grep 'native/linux/audio-capture$'
+          rpm -qpl "out/Roomtone-$VERSION-linux-x64.rpm" | grep 'native/linux/audio-capture$'
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          call native\windows\build.cmd || exit /b 1
+          call npm run package -- --win --x64 --config.artifactName=Roomtone-%VERSION%-win-x64.exe || exit /b 1
+          if not exist out\win-unpacked\resources\native\windows\audio-capture.exe exit /b 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installer-${{ matrix.target }}
+          path: |
+            out/Roomtone-${{ env.VERSION }}-*.dmg
+            out/Roomtone-${{ env.VERSION }}-*.deb
+            out/Roomtone-${{ env.VERSION }}-*.rpm
+            out/Roomtone-${{ env.VERSION }}-*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: release
+      - run: node scripts/release/manifest.mjs release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: roomtone-release
+          path: release/
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: inputs.publish
+    needs: [check, assemble]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: roomtone-release
+          path: release
+      - name: Verify the draft before making it latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.check.outputs.version }}
+        run: |
+          (cd release && sha256sum --check SHA256SUMS)
+          gh release create "$TAG" --verify-tag --draft --title "Roomtone $TAG" \
+            --notes "Test build. macOS is ad hoc signed and not notarized. Windows is unsigned. See SHA256SUMS for file checksums." \
+            release/*
+          gh release download "$TAG" --dir verified
+          diff -qr release verified
+          gh release edit "$TAG" --draft=false --latest
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$TAG"

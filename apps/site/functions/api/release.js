@@ -1,7 +1,6 @@
 import { releases, validateManifest } from '../../public/release.mjs'
 
-const project = 'https://gitlab.com/api/v4/projects/izyver%2Fstream-app'
-const latest = project + '/releases/permalink/latest'
+const latest = 'https://api.github.com/repos/mrizyver/stream-app/releases/latest'
 
 export async function onRequestGet({ request, waitUntil }) {
   const key = new Request(new URL('/api/release', request.url))
@@ -12,7 +11,10 @@ export async function onRequestGet({ request, waitUntil }) {
   const headers = { 'Cache-Control': 'no-store' }
   try {
     const options = { signal: AbortSignal.timeout(6000), cf: { cacheTtl: 0 } }
-    const response = await fetch(latest, options)
+    const response = await fetch(latest, {
+      ...options,
+      headers: { 'User-Agent': 'Roomtone-downloads', Accept: 'application/vnd.github+json' },
+    })
     if (response.status === 404) {
       return Response.json({ error: 'missing' }, { status: 404, headers })
     }
@@ -22,16 +24,19 @@ export async function onRequestGet({ request, waitUntil }) {
     if (typeof tag !== 'string' || tag.length > 65 || !/^v\d+\.\d+\.\d+$/.test(tag)) {
       throw new Error('Invalid release tag')
     }
-    const registry = project + '/packages/generic/roomtone/' + tag.slice(1) + '/'
-    const metadata = await fetch(registry + 'roomtone.json', options)
+    const base = releases + '/download/' + tag + '/'
+    const hasAsset = (name, file) => release.assets.some(asset =>
+      asset.name === name && asset.state === 'uploaded' &&
+      asset.browser_download_url === base + name &&
+      (!file || (asset.size === file.size && (!asset.digest || asset.digest === 'sha256:' + file.sha256)))
+    )
+    if (!hasAsset('roomtone.json') || !hasAsset('SHA256SUMS')) {
+      throw new Error('Missing release metadata')
+    }
+    const metadata = await fetch(base + 'roomtone.json', options)
     if (!metadata.ok) throw new Error('Missing manifest')
     const manifest = validateManifest(await metadata.json())
-    const names = ['roomtone.json', 'SHA256SUMS', ...manifest.files.map(file => file.name)]
-    const links = release.assets.links
-    if (manifest.tag !== tag || !names.every(name => links.some(link =>
-      link.name === name && link.url === registry + name &&
-      link.direct_asset_url === releases + '/' + tag + '/downloads/' + name
-    ))) {
+    if (manifest.tag !== tag || !manifest.files.every(file => hasAsset(file.name, file))) {
       throw new Error('Release links do not match the manifest')
     }
     const result = Response.json(manifest, { headers })

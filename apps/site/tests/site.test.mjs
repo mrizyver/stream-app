@@ -41,26 +41,34 @@ test('the function caches only verified releases and handles upstream failures',
   const run = () => onRequestGet({ request, waitUntil: () => {} })
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 404 }))
   assert.equal((await run()).status, 404)
-  const project = 'https://gitlab.com/api/v4/projects/izyver%2Fstream-app'
-  const registry = project + '/packages/generic/roomtone/' + fixture.version + '/'
-  const links = ['roomtone.json', 'SHA256SUMS', ...fixture.files.map(file => file.name)]
-    .map(name => ({ name, url: registry + name, direct_asset_url: releases + '/' + fixture.tag + '/downloads/' + name }))
-  const latest = { tag_name: fixture.tag, assets: { links } }
-  const respond = manifest => async url => Response.json(url === registry + 'roomtone.json' ? manifest : latest)
+  const base = 'https://github.com/mrizyver/stream-app/releases/download/' + fixture.tag + '/'
+  const assets = [{ name: 'roomtone.json' }, { name: 'SHA256SUMS' }, ...fixture.files]
+    .map(file => ({ ...file, state: 'uploaded', browser_download_url: base + file.name }))
+  const latest = { tag_name: fixture.tag, assets }
+  const respond = (manifest, release = latest) => async url =>
+    Response.json(url === base + 'roomtone.json' ? manifest : release)
   fetch.mock.mockImplementation(respond({ ...fixture, files: [] }))
   assert.equal((await run()).status, 503)
-  fetch.mock.mockImplementation(respond(fixture))
-  const expected = links[0].url
-  links[0].url = 'https://example.test/roomtone.json'
+  for (const [index, change] of [
+    [0, { browser_download_url: 'https://example.test/roomtone.json' }],
+    [1, { state: 'starter' }],
+    [2, { size: 1 }],
+    [2, { digest: 'sha256:' + '0'.repeat(64) }],
+  ]) {
+    const invalid = assets.with(index, { ...assets[index], ...change })
+    fetch.mock.mockImplementation(respond(fixture, { ...latest, assets: invalid }))
+    assert.equal((await run()).status, 503)
+  }
+  fetch.mock.mockImplementation(respond(fixture, { ...latest, tag_name: '../v1' }))
   assert.equal((await run()).status, 503)
-  links[0].url = expected
+  assets[2].digest = 'sha256:' + fixture.files[0].sha256
   fetch.mock.mockImplementation(async () => { throw new DOMException('Timeout', 'TimeoutError') })
   assert.equal((await run()).status, 503)
   assert.equal(saved.length, 0)
   fetch.mock.mockImplementation(respond(fixture))
   assert.deepEqual(await (await run()).json(), fixture)
   assert.equal(saved[0].headers.get('Cache-Control'), 'public, max-age=60')
-  assert.equal(fetch.mock.calls[0].arguments[0], project + '/releases/permalink/latest')
+  assert.equal(fetch.mock.calls[0].arguments[0], 'https://api.github.com/repos/mrizyver/stream-app/releases/latest')
 })
 
 test('responsive layout, keyboard retry, reduced motion and versioned downloads', async t => {
@@ -89,7 +97,9 @@ test('responsive layout, keyboard retry, reduced motion and versioned downloads'
   assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BUTTON')
   await page.keyboard.press('Enter')
   await page.waitForSelector('article a')
-  const base = releases + '/' + fixture.tag + '/downloads/'
+  assert.equal(await page.locator('#notes').getAttribute('href'), releases + '/tag/' + fixture.tag)
+  assert.equal(await page.locator('a:has-text("Source code")').getAttribute('href'), 'https://github.com/mrizyver/stream-app')
+  const base = releases + '/download/' + fixture.tag + '/'
   for (const file of fixture.files) {
     const card = page.locator(`[data-format=${file.name.split('.').pop()}]`)
     assert.equal(await card.locator('a').getAttribute('href'), base + file.name)
