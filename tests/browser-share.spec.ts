@@ -181,6 +181,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     await button(page, 'Start sharing').click()
     if (tabAudio && display) await button(page, 'Unmute stream sound').click()
     await expect(button(page, 'Mute stream sound')).toBeVisible({timeout})
+    if (crossVM) await page.evaluate(() => window.desktop.setFloatingPip(false))
     const readUrl = () => client.evaluate(() => (globalThis as {tabPage?: string}).tabPage)
     if (tabAudio) {
       await expect.poll(async () => !!await readUrl(), {timeout}).toBe(true)
@@ -241,17 +242,22 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       execFileSync(process.execPath, ['tests/windows-loopback.mjs', 'verify-output'], {
         env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit', timeout: 15000,
       })
-      const pid = await client.evaluate(({BrowserWindow}) => {
-        BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(false)
-        return process.pid
-      })
+      const presenter = await client.browserWindow(page)
+      const pid = client.process().pid
+      await presenter.evaluate(win => win.webContents.setAudioMuted(false))
       try {
+        await expect.poll(() => presenter.evaluate(win => win.webContents.isCurrentlyAudible()), {timeout: 5000}).toBe(true)
         execFileSync(process.execPath, ['tests/windows-loopback.mjs', String(pid)], {
           env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit', timeout: 15000,
         })
       } finally {
-        await client.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true))
+        await presenter.evaluate(win => win.webContents.setAudioMuted(true))
       }
+      // Signal that the positive control has completed before the viewer reconnects.
+      await button(page, 'Mute microphones').click()
+      await expect(button(page, 'Unmute microphones')).toBeVisible()
+      await page.waitForTimeout(1500)
+      await micOn(page)
     }
     // The viewer acknowledges both decoded signals by opening its microphone.
     await expect.poll(() => page.evaluate(() => window.probe().some(row => row.tones[0] > 0.05)), {timeout: timeout + 10000}).toBe(true)
@@ -336,6 +342,10 @@ async function receive(page: Page, client?: ElectronApplication) {
     })
     console.log('1100 Hz return in the received system track', leakage)
     expect(leakage).toBeLessThan(0.001)
+    await expect.poll(() => page.evaluate(() => window.probe().some(row =>
+      row.label !== 'Stream sound' && row.rms < 0.0001)), {timeout: 18000}).toBe(true)
+    await expect.poll(() => page.evaluate(() => window.probe().some(row =>
+      row.label !== 'Stream sound' && row.tones[0] > 0.05)), {timeout: 18000}).toBe(true)
     const previous = await page.evaluateHandle(() => (window as unknown as {testConnection: RTCPeerConnection}).testConnection)
     await page.evaluate(() => window.reconnect())
     await expect(page.getByText('connected · 2 people')).toBeVisible({timeout})
