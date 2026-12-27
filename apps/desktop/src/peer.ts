@@ -1,10 +1,11 @@
 import {decodeSource, encodeSource, type Source} from './contracts'
-import {bitrate, encoderLoad, planVideo, type VideoPlan, type VideoSettings} from './quality'
+import {bitrate, encoderLoad, planVideo, updateBandwidth, type VideoPlan, type VideoSettings} from './quality'
 
 export type Participant = {identity: string; name: string}
 export type Publication = {source: Source; track: MediaStreamTrack; muted: boolean}
 export type RemoteSource = Publication & {receiver: RTCRtpReceiver}
 type Metadata = {mid: string; name: string; muted: boolean}
+type InboundSample = {bytes: number; frames: number; freezes: number; unchanged: number; timestamp: number}
 type Signal = {
   description?: RTCSessionDescriptionInit
   candidate?: RTCIceCandidateInit
@@ -26,7 +27,10 @@ export class Peer {
   readonly incoming = new Map<string, RemoteSource>()
   private readonly logNumber = ++peerNumber
   private path = ''
-  private inbound = new Map<string, {bytes: number; unchanged: number}>()
+  private inbound = new Map<string, InboundSample>()
+  private readonly diagnostics = new Map<string, {at: number; suppressed: number}>()
+  private link = ''
+  private frameCheck?: ReturnType<typeof setTimeout>
   private readonly senders = new Map<Publication, RTCRtpSender>()
   private readonly devices: Partial<Record<'camera' | 'mic', RTCRtpSender>> = {}
   private readonly streams = new Map<string, MediaStream>()
@@ -38,13 +42,11 @@ export class Peer {
   private ignoredOffer = false
   private closed = false
   private readonly timer: ReturnType<typeof setInterval>
-  private estimate = Infinity
+  private bandwidth = {estimate: Infinity, constrained: 0, recovery: 0}
   private override: number | null = null
   private samples = 0
+  private lastPlan = ''
   private load = {reduced: false, samples: 0}
-  private constrained = 0
-  private recovery = 0
-  private lastChange = 0
   private lastMetadata = ''
   private disconnectedAt = 0
   private restarts = 0
@@ -52,7 +54,8 @@ export class Peer {
 
   constructor(readonly person: Participant, private polite: boolean, local: boolean,
               private settings: () => VideoSettings, private send: (signal: Signal) => void,
-              private changed: () => void, private fail: (error: unknown) => void) {
+              private changed: () => void, private fail: (error: unknown) => void,
+              private rebuild?: () => void, public recoveryStart?: number) {
     this.connection = new RTCPeerConnection({
       iceServers: local ? [] : [{urls: 'stun:stun.cloudflare.com:3478'}],
       bundlePolicy: 'max-bundle',
@@ -80,12 +83,17 @@ export class Peer {
       if (this.closed) return
       this.log(pc.connectionState)
       if (pc.connectionState === 'connected') {
+        if (this.recoveryStart !== undefined) {
+          this.log('transport restored after ' + Math.round(performance.now() - this.recoveryStart) + ' ms')
+          this.checkFirstFrame()
+        }
         this.disconnectedAt = 0
         this.restarts = 0
       } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
         this.path = ''
-        this.inbound.clear()
+        clearTimeout(this.frameCheck)
         this.disconnectedAt ||= performance.now()
+        this.recoveryStart ??= this.disconnectedAt
       }
       this.changed()
     }
@@ -94,6 +102,47 @@ export class Peer {
 
   private log(detail: string) {
     globalThis.window?.desktop?.logEvent?.('connection', 'peer ' + this.logNumber + ' ' + detail)
+  }
+
+  get healthy() {
+    return this.connection.connectionState === 'connected' && this.connection.signalingState === 'stable'
+  }
+
+  private event(kind: string, detail: string) {
+    const now = performance.now()
+    const previous = this.diagnostics.get(kind)
+    if (previous && now - previous.at < 30000) {
+      previous.suppressed++
+      return
+    }
+    this.log(detail + (previous?.suppressed ? ' repeated=' + previous.suppressed : ''))
+    this.diagnostics.set(kind, {at: now, suppressed: 0})
+  }
+
+  // Only poll during recovery. Use the decoder counter, not a loaded video
+  // element or the ICE state, to confirm that pictures are flowing again.
+  private checkFirstFrame() {
+    const start = this.recoveryStart
+    if (start === undefined) return
+    const connected = performance.now()
+    const baseline = this.inbound
+    const check = async () => {
+      if (this.closed || this.connection.connectionState !== 'connected' || this.recoveryStart !== start) return
+      const stats = await this.connection.getStats().catch(() => undefined)
+      if (this.closed || this.recoveryStart !== start || this.connection.connectionState !== 'connected') return
+      const frame = stats && [...stats.values()].find(r => r.type === 'inbound-rtp' && r.kind === 'video' &&
+        r.framesDecoded > (baseline.get(r.id)?.frames ?? 0))
+      if (frame) {
+        this.log('first decoded video after ' + Math.round(performance.now() - start) + ' ms')
+      } else if (performance.now() - connected < 10000) {
+        this.frameCheck = setTimeout(check, 200)
+        return
+      } else if ([...this.incoming.values()].some(entry => entry.track.kind === 'video' && !entry.muted)) {
+        this.log('no decoded video within 10 seconds of transport recovery')
+      }
+      this.recoveryStart = undefined
+    }
+    void check()
   }
 
   private queue(action: () => Promise<void>) {
@@ -320,7 +369,12 @@ export class Peer {
     const sharing = entries.some(entry => entry.source.kind === 'share')
     const camera = entries.some(entry => entry.source.kind === 'camera')
     const audio = entries.filter(entry => entry.track.kind === 'audio').length
-    const plan = planVideo(settings, sharing, camera, audio, this.override ?? this.estimate, this.load.reduced)
+    const sourcesKey = [sharing, camera, audio, settings.camera, settings.share, settings.fps, settings.adaptive].join('/')
+    if (this.lastPlan !== sourcesKey) {
+      this.lastPlan = sourcesKey
+      this.bandwidth = {...this.bandwidth, constrained: 0, recovery: 0}
+    }
+    const plan = planVideo(settings, sharing, camera, audio, this.override ?? this.bandwidth.estimate, this.load.reduced)
     const changed = JSON.stringify(plan) !== JSON.stringify(this.plan)
     for (const [entry, sender] of this.senders) {
       if (this.closed || this.senders.get(entry) !== sender) continue
@@ -350,6 +404,13 @@ export class Peer {
         if (!this.closed && this.senders.get(entry) === sender) throw error
       }
     }
+    if (changed && (camera || sharing)) {
+      const quality = 'video camera=' + plan.camera + ' share=' + plan.share + ' fps=' + plan.fps
+      const paused = (camera && !plan.camera) || (sharing && !plan.share)
+      const restored = (camera && !this.plan.camera && !!plan.camera) || (sharing && !this.plan.share && !!plan.share)
+      this.event(paused ? 'paused' : restored ? 'restored' : 'quality',
+        quality + (paused ? ' paused' : restored ? ' active' : '') + this.link)
+    }
     this.plan = plan
     const sources = this.sources()
     const metadata = JSON.stringify(sources)
@@ -361,11 +422,13 @@ export class Peer {
   }
 
   private diagnose(stats: RTCStatsReport) {
-    const next = new Map<string, {bytes: number; unchanged: number}>()
+    const next = new Map<string, InboundSample>()
     stats.forEach(report => {
       if (report.type === 'transport' && report.selectedCandidatePairId) {
         const pair = stats.get(report.selectedCandidatePairId)
         if (!pair) return
+        this.link = ' availableKbps=' + Math.round((pair.availableOutgoingBitrate ?? 0) / 1000) +
+          ' rttMs=' + Math.round((pair.currentRoundTripTime ?? 0) * 1000)
         const local = stats.get(pair.localCandidateId)
         const remote = stats.get(pair.remoteCandidateId)
         const path = [local?.candidateType, remote?.candidateType, local?.protocol].map(value =>
@@ -381,24 +444,39 @@ export class Peer {
       if (!entry || entry.muted) return
       const previous = this.inbound.get(report.id)
       const bytes = report.bytesReceived
+      const frames = report.framesDecoded ?? 0
+      const freezes = report.freezeCount ?? 0
+      const kind = entry.source.kind
       // Only flag a previously flowing, active track after three unchanged samples.
       const unchanged = previous && bytes > 0 && bytes === previous.bytes ? previous.unchanged + 1 : 0
-      if (unchanged === 3) this.log(entry.source.kind + ' inbound RTP unchanged for three samples')
+      if (unchanged === 3) this.event(kind + ' stalled', kind + ' inbound RTP unchanged for three samples' + this.link)
       if (previous && previous.unchanged >= 3 && bytes > previous.bytes) {
-        this.log(entry.source.kind + ' inbound RTP resumed')
+        this.event(kind + ' resumed', kind + ' inbound RTP resumed')
       }
-      next.set(report.id, {bytes, unchanged})
+      if (previous && freezes > previous.freezes) {
+        const elapsed = Math.max(1, report.timestamp - previous.timestamp)
+        this.event(kind + ' freeze', kind + ' video freeze count=' + (freezes - previous.freezes) +
+          ' decodedFps=' + Math.round((frames - previous.frames) * 1000 / elapsed) +
+          ' receivedKbps=' + Math.round((bytes - previous.bytes) * 8 / elapsed) +
+          ' lostPackets=' + (report.packetsLost ?? 0) + this.link)
+      }
+      next.set(report.id, {bytes, frames, freezes, unchanged, timestamp: report.timestamp})
     })
     this.inbound = next
   }
 
   private async sample() {
     const pc = this.connection
-    if (this.disconnectedAt && performance.now() - this.disconnectedAt > 4000) {
-      if (this.restarts++ === 0) {
-        this.log('ICE restart')
+    if (this.disconnectedAt) {
+      const elapsed = performance.now() - this.disconnectedAt
+      if (this.restarts < 2 && elapsed >= 4000 + this.restarts * 8000) {
+        this.log('ICE restart attempt=' + ++this.restarts)
         pc.restartIce()
-      } else if (this.restarts === 4) this.fail(Error('Direct connection failed. Try another network.'))
+      } else if (elapsed >= 20000) {
+        this.disconnectedAt = 0
+        if (this.rebuild) this.rebuild()
+        else this.fail(Error('Direct connection failed. Try another network.'))
+      }
     }
     if (pc.connectionState !== 'connected') return
     const stats = await pc.getStats()
@@ -420,38 +498,32 @@ export class Peer {
     this.load = encoderLoad(this.load, cpuLimited)
     if (reduced !== this.load.reduced) {
       this.log(reduced ? 'encoder CPU recovered' : 'encoder CPU limited, reducing video quality')
+      if (reduced && this.plan.fps && this.override === null) {
+        const audio = [...this.senders.keys()].filter(entry => entry.track.kind === 'audio').length
+        const current = Math.max(300000, audio * 160000) +
+          (this.plan.share ? bitrate(this.plan.share, this.plan.fps, true) : 0) +
+          (this.plan.camera ? bitrate(this.plan.camera, this.plan.fps, false) : 0)
+        this.bandwidth = {estimate: current, constrained: 0, recovery: 0}
+      }
       await this.applyPlan()
     }
-    if (available === undefined) return
-    // Allow congestion control to ramp up. Require sustained improvement
-    // before restoring video, and probe periodically after a full pause.
-    if (++this.samples < 3 && !limited) return
-    const now = performance.now()
-    const target = this.plan.share ? bitrate(this.plan.share, this.plan.fps, true) : 0
-    const camera = this.plan.camera ? bitrate(this.plan.camera, this.plan.fps, false) : 0
-    // Chromium can report "none" while its congestion controller is
-    // throttling the sender. Check the selected path's estimate too.
-    const low = available < (target + camera) * 0.8
-    this.constrained = low ? this.constrained + 1 : 0
-    this.recovery = available > this.estimate * 1.15 ? this.recovery + 1 : 0
-    if (available < this.estimate && (limited || this.constrained >= 2)) {
-      this.estimate = available
-      this.recovery = 0
-      this.lastChange = now
-    } else if (this.recovery >= 3) {
-      this.estimate = available
-      this.recovery = 0
-      this.lastChange = now
-    } else if (Number.isFinite(this.estimate) && !limited && !low && now - this.lastChange > 15000) {
-      this.estimate = Infinity
-      this.lastChange = now
+    if (available === undefined) {
+      this.bandwidth = {...this.bandwidth, constrained: 0, recovery: 0}
+      return
     }
-    await this.applyPlan()
+    if (++this.samples < 5 && !limited) return
+    const entries = [...this.senders.keys()]
+    const previous = this.bandwidth.estimate
+    this.bandwidth = updateBandwidth(this.bandwidth, this.settings(),
+      entries.some(entry => entry.source.kind === 'share'), entries.some(entry => entry.source.kind === 'camera'),
+      entries.filter(entry => entry.track.kind === 'audio').length, available, limited, this.load.reduced)
+    if (previous !== this.bandwidth.estimate) await this.applyPlan()
   }
 
   close() {
     this.closed = true
     clearInterval(this.timer)
+    clearTimeout(this.frameCheck)
     this.connection.close()
     this.incoming.clear()
     this.senders.clear()

@@ -1,64 +1,47 @@
-import {useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode} from 'react'
-import {MoveDiagonal2} from 'lucide-react'
-import {IconButton} from './controls'
+import {useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode} from 'react'
+import {PipButtons, usePipDrag} from './pip-controls'
+import {fitPip, resizePip, type PipBox} from './pip-position'
+import type {Preferences} from './preferences'
 import './speaker-pip.css'
 
-const ratio = 16 / 9
 const margin = 16
-type Box = {left: number; top: number; width: number}
 
-function fit(stage: HTMLElement, box: Box) {
-  const maxWidth = Math.min(480, stage.clientWidth - 2 * margin, (stage.clientHeight - 2 * margin) * ratio)
-  const width = Math.min(maxWidth, Math.max(144, box.width))
-  return {
-    width,
-    left: Math.max(margin, Math.min(box.left, stage.clientWidth - width - margin)),
-    top: Math.max(margin, Math.min(box.top, stage.clientHeight - width / ratio - margin)),
-  }
+function fit(stage: HTMLElement, box: PipBox) {
+  return fitPip(box, {x: 0, y: 0, width: stage.clientWidth, height: stage.clientHeight}, margin)
 }
 
-// Keep the opposite corner fixed when the upper-left grip moves.
-function resize(box: Box, delta: number) {
-  const width = Math.max(144, Math.min(480, box.width + delta))
-  return {width, left: box.left + box.width - width, top: box.top + (box.width - width) / ratio}
-}
-
-export function SpeakerPip({name, children}: {name: string; children: ReactNode}) {
+export function SpeakerPip({name, children, preferences, close}: {
+  name: string; children: ReactNode; preferences: Preferences; close: () => void
+}) {
   const overlay = useRef<HTMLDivElement>(null)
-  const [box, setBox] = useState<Box>()
-  const drag = useRef<{id: number; x: number; y: number; box: Box; resizing: boolean} | null>(null)
+  const [box, setBox] = useState(preferences.speakerPip)
+  const changed = useRef(false)
+  const stage = () => overlay.current!.parentElement!
 
   useLayoutEffect(() => {
-    const stage = overlay.current!.parentElement!
-    const observer = new ResizeObserver(() => setBox(previous => previous && fit(stage, previous)))
-    observer.observe(stage)
+    const parent = stage()
+    const observer = new ResizeObserver(() => setBox(previous => previous && fit(parent, previous)))
+    observer.observe(parent)
     return () => observer.disconnect()
   }, [])
 
-  // Anchor to the corner until the first interaction, including during native fullscreen animation.
   function position() {
-    const stage = overlay.current!.parentElement!
-    return box ?? fit(stage, {left: stage.clientWidth, top: stage.clientHeight, width: 240})
+    const parent = stage()
+    return box ?? fit(parent, {left: parent.clientWidth, top: parent.clientHeight, width: 240})
   }
 
-  function start(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || drag.current) return
-    if ((event.target as Element).closest('.tile-audio, .audio-menu, .pip-actions')) return
-    const resizing = !!(event.target as Element).closest('.speaker-resize')
-    drag.current = {id: event.pointerId, x: event.clientX, y: event.clientY, box: position(), resizing}
-    event.currentTarget.setPointerCapture(event.pointerId)
+  function save() {
+    if (!changed.current) return
+    preferences.save()
+    changed.current = false
   }
-
-  function move(event: PointerEvent<HTMLDivElement>) {
-    const start = drag.current
-    if (!start || start.id !== event.pointerId) return
-    const dx = event.clientX - start.x
-    const dy = event.clientY - start.y
-    const next = start.resizing
-      ? resize(start.box, Math.abs(dx) > Math.abs(dy * ratio) ? -dx : -dy * ratio)
-      : {...start.box, left: start.box.left + dx, top: start.box.top + dy}
-    setBox(fit(event.currentTarget.parentElement!, next))
+  function update(next: PipBox) {
+    const fitted = fit(stage(), next)
+    preferences.speakerPip = fitted
+    setBox(fitted)
+    changed.current = true
   }
+  const drag = usePipDrag(position, update, save)
 
   function keyDown(event: KeyboardEvent<HTMLDivElement>) {
     if ((event.target as Element).closest('.audio-menu')) return
@@ -67,26 +50,18 @@ export function SpeakerPip({name, children}: {name: string; children: ReactNode}
       ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16],
     }
     const direction = movement[event.key]
-    let next: Box
-    if (event.key === '+' || event.key === '=') next = resize(box, 24)
-    else if (event.key === '-') next = resize(box, -24)
-    else if (direction) next = {...box, left: box.left + direction[0], top: box.top + direction[1]}
+    if (event.key === '+' || event.key === '=') update(resizePip(box, 24))
+    else if (event.key === '-') update(resizePip(box, -24))
+    else if (direction) update({...box, left: box.left + direction[0], top: box.top + direction[1]})
     else return
     event.preventDefault()
-    setBox(fit(event.currentTarget.parentElement!, next))
+    save()
   }
 
-  return <div ref={overlay} className="speaker-pip" style={box ?? {right: margin, bottom: margin, width: 240}} role="group" tabIndex={0}
-    aria-label={'Speaker: ' + name} aria-description="Move with arrow keys. Resize with plus or minus."
-    onPointerDown={start} onPointerMove={move} onLostPointerCapture={event => {
-      if (drag.current?.id === event.pointerId) drag.current = null
-    }} onKeyDown={keyDown}>
+  return <div ref={overlay} className="speaker-pip" style={box ?? {right: margin, bottom: margin, width: 240}}
+    role="group" tabIndex={0} aria-label={'Speaker: ' + name} aria-description="Move with arrow keys. Resize with plus or minus."
+    {...drag} onKeyDown={keyDown}>
     {children}
-    <IconButton className="speaker-resize" icon={MoveDiagonal2} label="Resize speaker" tip="Resize"
-      aria-description="Drag the corner or use plus and minus."
-      onClick={event => {
-        const box = position()
-        if (event.detail === 0) setBox(fit(overlay.current!.parentElement!, resize(box, box.width >= 480 ? 144 - box.width : 24)))
-      }}/>
+    <PipButtons close={close} resize={() => { update(resizePip(position())); save() }}/>
   </div>
 }

@@ -4,11 +4,16 @@ import {beforeEach, expect, it, vi} from 'vitest'
 import type {PipBridge, PipSnapshot} from '../src/contracts'
 
 const page = 'roomtone-app://call/index.html'
-const app = new EventEmitter()
+const app = Object.assign(new EventEmitter(), {getPath: () => '/app'})
 const ipc = new EventEmitter()
 const handlers = new Map<string, (event: unknown, ...args: unknown[]) => void>()
 const windows: MockWindow[] = []
 let pip: PipBridge
+let savedPosition = ''
+vi.doMock('node:fs', () => ({
+  readFileSync: () => savedPosition,
+  writeFileSync: (_file: string, value: string) => { savedPosition = value },
+}))
 
 class MockWindow extends EventEmitter {
   destroyed = false
@@ -20,6 +25,7 @@ class MockWindow extends EventEmitter {
   setVisibleOnAllWorkspaces = vi.fn()
   setHiddenInMissionControl = vi.fn()
   showInactive = vi.fn()
+  setBounds = vi.fn()
   isDestroyed = () => this.destroyed
   isFocused = () => this.focused
   isMinimized = () => false
@@ -43,7 +49,7 @@ vi.doMock('electron', () => ({
   ipcMain: {on: ipc.on.bind(ipc), handle: handlers.set.bind(handlers)},
   ipcRenderer: {
     on: ipc.on.bind(ipc), removeListener: ipc.removeListener.bind(ipc),
-    send: (channel: string) => ipc.emit(channel, windows.at(-1)!.sender),
+    send: (channel: string, ...args: unknown[]) => ipc.emit(channel, windows.at(-1)!.sender, ...args),
     invoke: async (channel: string, ...args: unknown[]) => handlers.get(channel)!(windows.at(-1)!.sender, ...args),
   },
   contextBridge: {exposeInMainWorld: (name: string, value: PipBridge) => {
@@ -58,6 +64,7 @@ let main: MockWindow
 let controller: ReturnType<typeof floatingPip>
 
 beforeEach(() => {
+  savedPosition = ''
   windows.length = 0
   app.removeAllListeners()
   ipc.removeAllListeners()
@@ -94,6 +101,26 @@ it('opens a single muted, non-focusing panel and destroys it on focus', () => {
   expect(main.webContents.send.mock.calls).toEqual([['pip-event', 'shown'], ['pip-event', 'hidden']])
 })
 
+it('clamps the floating preview to the work area and restores its size and location', () => {
+  main.focused = false
+  controller.setEnabled(true)
+  const [window] = windows
+  window.emit('ready-to-show')
+  ipc.emit('pip-ready', window.sender)
+  ipc.emit('pip-arrange', main.sender, {left: 100, top: 100, width: 240})
+  pip.arrange({left: 0, top: 0, width: Infinity})
+  expect(window.setBounds).not.toHaveBeenCalled()
+  pip.arrange({left: -100, top: 1200, width: 400})
+  const bounds = {x: 20, y: 555, width: 400, height: 225}
+  expect(window.setBounds).toHaveBeenCalledWith(bounds)
+  main.emit('focus')
+  expect(JSON.parse(savedPosition)).toEqual({left: 20, top: 555, width: 400})
+  main.emit('blur')
+  expect(windows[1].options).toMatchObject(bounds)
+  ipc.emit('pip-arrange', window.sender, {left: 100, top: 100, width: 240})
+  expect(windows[1].setBounds).not.toHaveBeenCalled()
+})
+
 it('forwards only validated snapshots and sends the current one on attach', () => {
   main.focused = false
   controller.setEnabled(true)
@@ -114,7 +141,7 @@ it('forwards only validated snapshots and sends the current one on attach', () =
   unsubscribe()
   ipc.emit('pip-snapshot', {}, preview)
   expect(callback).toHaveBeenCalledExactlyOnceWith(preview)
-  expect(Object.keys(pip).sort()).toEqual(['close', 'onSnapshot', 'setMedia'])
+  expect(Object.keys(pip).sort()).toEqual(['arrange', 'close', 'onSnapshot', 'setMedia'])
   expect(handlers.has('pip-revoke')).toBe(false)
 })
 

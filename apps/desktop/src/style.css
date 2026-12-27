@@ -43,7 +43,7 @@ small, header span, label { color: #aab4c3 }
 form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 32px; width: min(840px, 94vw); margin: auto; background: #191e25; padding: 32px; border: 1px solid var(--line); border-radius: 16px }
 .setup, .preview { display: flex; flex-direction: column; gap: 16px; min-width: 0 }
 .setup { justify-content: center }
-.preview-frame { display: grid; place-items: center; aspect-ratio: 16/9; background: #101318; color: #aab4c3; border-radius: 8px; overflow: hidden }
+.preview-frame { display: grid; place-items: center; aspect-ratio: 16/9; background: #101318; color: #aab4c3; border-radius: 8px; overflow: hidden; container-type: size }
 .preview-video { position: static; aspect-ratio: 16/9; background: black }
 .preview-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px }
 .preview-row div { min-width: 0; overflow-wrap: anywhere }
@@ -146,6 +146,9 @@ aside .row h3 { margin-right: auto }
   margin-bottom: 8px;
 }
 .output-choice { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px }
+.mic-gain { margin-top: 8px; font-size: 13px; font-variant-numeric: tabular-nums }
+.mic-gain span { min-width: 4ch; text-align: right }
+.device-menu .mic-gain button { margin: 0 }
 .output-choice label { flex: 1; min-width: 0 }
 .device-menu select { font-size: 13px; padding: 7px 9px }
 .device-menu button { margin-top: 10px }

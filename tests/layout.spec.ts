@@ -1,10 +1,10 @@
-import {test as base, expect, _electron as electron, type ElectronApplication, type Page} from '@playwright/test'
+import {test as base, expect, _electron as electron, type ElectronApplication, type Page, type Locator} from '@playwright/test'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {startTabAudio} from '../apps/desktop/main/tab-audio'
 
-const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
+const button = (page: Page | Locator, name: string) => page.getByRole('button', {name, exact: true})
 type OpenClient = (name: string, invite?: string) => Promise<{client: ElectronApplication; page: Page}>
 
 const test = base.extend<{openClient: OpenClient}>({
@@ -190,6 +190,8 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await button(page, 'Resize speaker').press('Shift+Equal')
   await share.focus()
   await screenshot('fullscreen-speaker.png')
+  await page.locator('.speaker-pip').hover()
+  await expect(page.locator('.speaker-pip')).toHaveScreenshot('fullscreen-controls.png', {scale: 'css', animations: 'disabled'})
   await share.hover()
   await button(page, 'Exit fullscreen').click()
   await expect(page.locator('.speaker-pip')).toHaveCount(0)
@@ -226,6 +228,28 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await page.getByRole('radio', {name: 'Presentation'}).check()
   await expect(button(page, 'Start sharing')).toBeEnabled()
   await screenshot('screen-picker.png')
+})
+
+test('golden: microphone gain beside the microphone selector', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
+  const {page} = await openClient('Alex')
+  await page.setViewportSize({width: 850, height: 580})
+  await button(page, 'Turn microphone on').click()
+  await expect(button(page, 'Mute microphones')).toBeVisible()
+  await page.addStyleTag({content: 'button[aria-label^="Test "] { display: none } .audio-activity { --level: .65 !important }'})
+  await button(page, 'Audio devices').click()
+  await page.mouse.move(0, 0)
+  await expect(button(page, 'Audio for Alex')).toHaveCount(0)
+  const gain = page.getByRole('slider', {name: 'Microphone level'})
+  await expect(gain).toHaveValue('100')
+  await expect(page.locator('#audio-devices')).toHaveScreenshot('microphone-gain.png', {scale: 'css', animations: 'disabled'})
+  await gain.fill('45')
+  await expect(page.locator('#audio-devices')).toContainText('45%')
+  await page.keyboard.press('Escape')
+  await button(page, 'Mute microphones').click()
+  await button(page, 'Audio devices').click()
+  await expect(gain).toHaveValue('45')
+  await expect(button(page, 'Unmute microphones')).toBeVisible()
 })
 
 test('golden: active microphone, stream and diagnostics', {tag: '@golden'}, async ({openClient}) => {
@@ -331,6 +355,9 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   const people = stage.locator('figure[data-kind=person]')
   await expect(stage).toHaveAttribute('data-layout', 'grid')
   await expect(people).toHaveCount(2)
+  const local = people.filter({hasText: 'Bea'})
+  await expect(local).toHaveAttribute('data-local', 'true')
+  await expect(local.locator('.initial')).toHaveText('B')
   await button(host, 'Test movie').click()
   await expect(stage).toHaveAttribute('data-layout', 'sidebar', {timeout: 15000})
   await expect(share).toBeVisible()
@@ -354,6 +381,17 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   const pip = stage.locator('.speaker-pip')
   await expect(pip.locator('figure[data-kind=person]')).toHaveCount(1)
   await expect(pip).toContainText('Alex')
+  await guest.mouse.move(0, 0)
+  await expect(button(pip, 'Close picture-in-picture')).toHaveCSS('opacity', '0')
+  await expect(button(pip, 'Resize speaker')).toHaveCSS('opacity', '0')
+  await pip.hover()
+  await expect(button(pip, 'Close picture-in-picture')).toHaveCSS('opacity', '1')
+  await expect(button(pip, 'Resize speaker')).toHaveCSS('opacity', '1')
+  const label = await pip.locator('figcaption').boundingBox()
+  const original = await pip.boundingBox()
+  expect(label!.y + label!.height).toBeCloseTo(original!.y + original!.height - 6, 0)
+  await button(pip, 'Resize speaker').click()
+  await expect.poll(async () => (await pip.boundingBox())!.width).toBeGreaterThan(original!.width)
   const width = (await pip.boundingBox())!.width
   await pip.getByRole('button', {name: 'Resize speaker'}).press('Shift+Equal')
   await expect.poll(async () => (await pip.boundingBox())!.width).toBeGreaterThan(width)
@@ -374,6 +412,18 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await guest.mouse.up()
   await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
   expect((await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
+  await pip.hover()
+  await button(pip, 'Close picture-in-picture').click()
+  await expect(pip).toHaveCount(0)
+  await expect(stage).toHaveAttribute('data-layout', 'fullscreen')
+  await share.hover()
+  await button(share, 'Exit fullscreen').click()
+  await expect(stage).toHaveAttribute('data-layout', 'sidebar')
+  await share.hover()
+  await button(share, 'Fullscreen').click()
+  await expect(pip).toBeVisible()
+  await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
+  await expect.poll(async () => (await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
 
   await button(host, 'Stop sharing').click()
   await expect(stage).toHaveAttribute('data-layout', 'grid')

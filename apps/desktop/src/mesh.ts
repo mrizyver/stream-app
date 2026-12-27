@@ -3,11 +3,12 @@ import {Peer, type Participant, type Publication} from './peer'
 import type {VideoSettings} from './quality'
 import type {PlaybackMessage} from './playback-control'
 
+type Control = 'resume' | 'resumed' | 'replace' | 'leaving'
 type Message =
   | {type: 'ready'; peers: Participant[]}
   | {type: 'joined'; peer: Participant}
   | {type: 'left'; identity: string}
-  | {type: 'signal'; from: string; data: Parameters<Peer['signal']>[0] & {playback?: unknown}}
+  | {type: 'signal'; from: string; data: Parameters<Peer['signal']>[0] & {playback?: unknown; control?: Control; resumable?: boolean}}
   | {type: 'pong' | 'ended'}
 
 export class Mesh {
@@ -19,6 +20,10 @@ export class Mesh {
   private retry?: ReturnType<typeof setTimeout>
   private timeout?: ReturnType<typeof setTimeout>
   private deadline = 0
+  private readonly suspended = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly resumable = new Set<string>()
+  private readonly dirty = new Set<string>()
+  private readonly replacements = new Map<string, number>()
   private lastPong = 0
   private closed = false
   private ready?: {resolve: () => void; reject: (error: Error) => void}
@@ -64,6 +69,7 @@ export class Mesh {
       }
       this.deadline ||= Date.now() + 50000
       if (Date.now() >= this.deadline) return this.finish(Error('The room connection was lost.'))
+      if (this.state !== 'reconnecting') this.log('signaling interrupted code=' + code)
       this.state = 'reconnecting'
       this.changed()
       this.retry = setTimeout(() => this.open(), 1000)
@@ -74,8 +80,70 @@ export class Mesh {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message))
   }
 
+  private log(detail: string) {
+    globalThis.window?.desktop?.logEvent?.('connection', detail)
+  }
+
+  private control(to: string, control: Control) {
+    this.send({type: 'signal', to, data: {control}})
+  }
+
+  private clearSuspension(id: string) {
+    clearTimeout(this.suspended.get(id))
+    this.suspended.delete(id)
+  }
+
+  private canResume(id: string) {
+    return this.resumable.has(id) && !this.dirty.has(id) && !!this.peers.get(id)?.healthy
+  }
+
+  // The coordinator reports a departure on every socket drop. Only retain
+  // healthy media for peers that explicitly support this handshake.
+  private suspend(id: string) {
+    if (!this.canResume(id)) return this.remove(id)
+    this.clearSuspension(id)
+    this.suspended.set(id, setTimeout(() => this.remove(id), 10000))
+    this.changed()
+  }
+
+  private replace(id: string, notify: boolean) {
+    const person = this.participants.get(id)
+    if (!person || this.closed) return
+    if (this.state !== 'connected') {
+      this.dirty.add(id)
+      return
+    }
+    if (notify && !this.resumable.has(id)) {
+      // Older peers do not understand a direct replacement. Rejoin signaling
+      // so they see a departure and a fresh join through the existing protocol.
+      this.socket?.close()
+      return
+    }
+    if (notify) this.control(id, 'replace')
+    const attempts = (this.replacements.get(id) ?? 0) + 1
+    if (attempts > 2) {
+      this.remove(id)
+      this.fail(Error('Direct connection failed. Try another network.'))
+      return
+    }
+    this.log('rebuilding direct connection attempt=' + attempts)
+    this.add(person, this.peers.get(id)?.recoveryStart ?? performance.now())
+    this.replacements.set(id, attempts)
+  }
+
+  private resume(id: string, control: Control) {
+    if (control === 'leaving') return this.remove(id)
+    if (control === 'replace') return this.replace(id, false)
+    if (control !== 'resume' && control !== 'resumed') return
+    if (!this.canResume(id)) return this.replace(id, true)
+    this.clearSuspension(id)
+    if (control === 'resume') this.control(id, 'resumed')
+    this.log('signaling resumed with existing media')
+    this.changed()
+  }
+
   sendPlayback(to: string, playback: PlaybackMessage) {
-    if (this.closed || !this.peers.has(to) || this.socket?.readyState !== WebSocket.OPEN) return false
+    if (this.closed || !this.peers.has(to) || this.suspended.has(to) || this.socket?.readyState !== WebSocket.OPEN) return false
     this.send({type: 'signal', to, data: {playback}})
     return true
   }
@@ -84,24 +152,38 @@ export class Mesh {
     switch (message.type) {
       case 'ready':
         clearTimeout(this.timeout)
+        if (this.deadline) this.log('signaling restored after ' + (Date.now() - this.deadline + 50000) + ' ms')
         this.deadline = 0
         this.state = 'connected'
         this.lastPong = Date.now()
-        for (const id of this.peers.keys()) this.remove(id)
-        for (const person of message.peers) this.add(person)
+        for (const id of this.peers.keys()) {
+          if (!message.peers.some(person => person.identity === id)) this.remove(id)
+        }
+        for (const person of message.peers) {
+          const id = person.identity
+          if (!this.peers.has(id)) this.add(person)
+          else if (this.canResume(id)) {
+            this.clearSuspension(id)
+            this.suspended.set(id, setTimeout(() => this.replace(id, true), 3000))
+            this.control(id, 'resume')
+          } else if (this.resumable.has(id)) this.replace(id, true)
+          else this.add(person)
+        }
         this.ready?.resolve()
         this.ready = undefined
         this.changed()
         break
       case 'joined':
-        this.add(message.peer)
+        if (!this.suspended.has(message.peer.identity)) this.add(message.peer)
         break
       case 'left':
-        this.remove(message.identity)
+        this.suspend(message.identity)
         break
       case 'signal':
         if (!this.peers.has(message.from)) break
-        if ('playback' in message.data) this.playback(message.from, message.data.playback)
+        if (message.data.resumable === true) this.resumable.add(message.from)
+        if (message.data.control) this.resume(message.from, message.data.control)
+        else if ('playback' in message.data) this.playback(message.from, message.data.playback)
         else this.peers.get(message.from)?.signal(message.data)
         break
       case 'ended':
@@ -112,13 +194,24 @@ export class Mesh {
     }
   }
 
-  private add(person: Participant) {
+  private add(person: Participant, recoveryStart?: number) {
     const id = person.identity
     if (id === this.reply.identity) return
     this.remove(id)
     const local = new URL(this.reply.url).protocol === 'ws:'
-    const peer = new Peer(person, this.reply.identity > id, local, this.settings,
-      data => this.send({type: 'signal', to: id, data}), this.changed, this.fail)
+    const peer = new Peer(person, this.reply.identity > id, local, this.settings, data => {
+      if (this.peers.get(id) !== peer) return
+      if (this.state !== 'connected' || this.socket?.readyState !== WebSocket.OPEN || this.suspended.has(id)) {
+        this.dirty.add(id)
+        return
+      }
+      this.send({type: 'signal', to: id, data: {...data, resumable: true}})
+    }, () => {
+      if (peer.healthy) this.replacements.delete(id)
+      this.changed()
+    }, this.fail, () => {
+      if (this.peers.get(id) === peer) this.replace(id, true)
+    }, recoveryStart)
     this.peers.set(id, peer)
     this.participants.set(id, person)
     for (const entry of this.publications()) void peer.publish(entry)
@@ -126,6 +219,10 @@ export class Mesh {
   }
 
   private remove(id: string) {
+    this.clearSuspension(id)
+    this.resumable.delete(id)
+    this.dirty.delete(id)
+    this.replacements.delete(id)
     const peer = this.peers.get(id)
     if (!peer) return
     peer.close()
@@ -151,8 +248,11 @@ export class Mesh {
     clearInterval(this.heartbeat)
     clearTimeout(this.timeout)
     clearTimeout(this.retry)
+    for (const id of this.resumable) this.control(id, 'leaving')
     this.send({type: 'leave'})
     this.socket?.close()
+    for (const timer of this.suspended.values()) clearTimeout(timer)
+    this.suspended.clear()
     for (const peer of this.peers.values()) peer.close()
     this.peers.clear()
     this.participants.clear()

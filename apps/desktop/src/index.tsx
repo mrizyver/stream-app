@@ -13,7 +13,7 @@ import {AudioLines, Check, ChevronUp, Copy, DoorOpen, Grid2X2, LayoutPanelTop, M
 import {Stage, useSpeakers} from './stage'
 import {FloatingPip, PipControl} from './floating-pip'
 import {SharePicker} from './share-picker'
-import {Outputs} from './audio-controls'
+import {MicrophoneGain, Outputs} from './audio-controls'
 import {Diagnostics} from './diagnostics'
 import './style.css'
 
@@ -149,6 +149,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
                 {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
               </select>
             </label>
+            {mics.map(item => <MicrophoneGain key={item.source.id} call={call} id={item.source.id}/>)}
             <div className="output-choice">
               <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
                 change={id => call.chooseOutput(id)}/></label>

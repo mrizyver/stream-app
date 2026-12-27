@@ -4,7 +4,7 @@ import {networkInterfaces, tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createSocket} from 'node:dgram'
 import {once} from 'node:events'
-import type {VideoPlan} from '../apps/desktop/src/quality'
+import {defaultVideoSettings, planVideo, type VideoPlan} from '../apps/desktop/src/quality'
 import {measureCall} from './performance'
 
 type TestWindow = Window & {
@@ -31,7 +31,10 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
   async function launch(name: string, invite?: string) {
     const profile = await mkdtemp(join(tmpdir(), 'roomtone-bandwidth-'))
     profiles.push(profile)
-    const env: Record<string, string> = {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'}
+    // Measure decoded frames on a real window without activating the app.
+    const env: Record<string, string> = {...process.env, ROOMTONE_TEST: '1',
+      ROOMTONE_TEST_WINDOWS: process.env.ROOMTONE_TEST_WINDOWS ?? 'inactive',
+      ROOMTONE_SERVER: 'http://127.0.0.1:9787'}
     if ('NO_COLOR' in env) delete env.FORCE_COLOR
     const client = await electron.launch({
       args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
@@ -85,11 +88,7 @@ async function publish(sender: Page) {
   await sender.getByRole('button', {name: 'Test movie', exact: true}).click()
 }
 
-test('sustained 1080p30 presentation with two cameras', async ({}, info) => {
-  const seconds = Number(process.env.ROOMTONE_PERFORMANCE_SECONDS ?? 0)
-  test.skip(!seconds, 'Set ROOMTONE_PERFORMANCE_SECONDS to enable the sustained run')
-  expect(Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200).toBe(true)
-  test.setTimeout((seconds + 300) * 1000)
+async function twoCameraCall(run: (sender: Page, viewer: Page) => Promise<void>, relay?: UdpRelay) {
   await withClients(async launch => {
     const sender = await launch('Alex')
     const viewer = await launch('Bea', await sender.evaluate(() => window.testInvite))
@@ -100,8 +99,105 @@ test('sustained 1080p30 presentation with two cameras', async ({}, info) => {
     }
     await viewer.getByRole('button', {name: 'Turn camera on', exact: true}).click()
     await publish(sender)
-    await measureCall(sender, viewer, seconds, info)
-  }, undefined, true)
+    await expect(viewer.locator(share)).toBeVisible({timeout: 15000})
+    await expect(viewer.locator(camera)).toBeVisible({timeout: 15000})
+    await run(sender, viewer)
+  }, relay, true)
+}
+
+test('signaling reconnect keeps healthy media, but rebuilds after a missed negotiation', async () => {
+  await twoCameraCall(async (sender, viewer) => {
+    const peers = (page: Page) => page.evaluate(() => (window as unknown as TestWindow).peers.map(pc => pc.connectionState))
+    for (const page of [sender, viewer]) await expect.poll(() => peers(page)).toEqual(['connected'])
+    const video = viewer.locator(share)
+    const before = await video.elementHandle()
+    const initial = await received(viewer, share)
+    await viewer.evaluate(() => window.reconnect())
+    await expect(viewer.getByText('connected · 2 people')).toBeVisible()
+    await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(initial.frames + 5)
+    expect(await before!.evaluate(node => node.isConnected)).toBe(true)
+    for (const page of [sender, viewer]) expect(await peers(page)).toEqual(['connected'])
+    await expect(viewer.locator(camera)).toBeVisible()
+
+    // Dropping a publication while the socket is down must not leave the
+    // previous metadata on screen or strand its sender on the other side.
+    const reconnecting = sender.evaluate(() => window.reconnect())
+    await expect(sender.getByText('reconnecting · 2 people')).toBeVisible()
+    await sender.getByRole('button', {name: 'Turn camera off', exact: true}).click()
+    await reconnecting
+    await expect(viewer.locator(camera)).toHaveCount(0)
+    await expect.poll(() => peers(sender)).toEqual(['closed', 'connected'])
+    await expect.poll(() => peers(viewer)).toEqual(['closed', 'connected'])
+    await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(5)
+    await expect(viewer.locator(share)).toHaveCount(1)
+  })
+})
+
+test('sustained 1080p30 presentation with two cameras', async ({}, info) => {
+  const seconds = Number(process.env.ROOMTONE_PERFORMANCE_SECONDS ?? 0)
+  test.skip(!seconds, 'Set ROOMTONE_PERFORMANCE_SECONDS to enable the sustained run')
+  expect(Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200).toBe(true)
+  test.setTimeout((seconds + 300) * 1000)
+  await twoCameraCall(async (sender, viewer) => { await measureCall(sender, viewer, seconds, info) })
+})
+
+test('two-camera call under a shaped UDP uplink', async ({}, info) => {
+  test.skip(process.env.ROOMTONE_TEST_UDP !== '1', 'Requires local IPv4 host candidates')
+  test.setTimeout(300000)
+  const relay = new UdpRelay()
+  try {
+    await twoCameraCall(async (sender, viewer) => {
+      await checkRelayPath(relay, [sender, viewer])
+      // Exercise the link independently of the bandwidth estimate used by the planner.
+      for (const rate of [5_320_000, 4_800_000, 1_500_000, Infinity]) {
+        relay.rate = rate
+        const dropped = relay.dropped
+        console.log('UDP limit', rate)
+        const samples = await measureCall(sender, viewer, 30, info, String(rate))
+        expect(samples.senderAudio).toBeGreaterThan(0)
+        expect(samples.viewerAudio).toBeGreaterThan(0)
+        console.log('Relay packet drops', relay.dropped - dropped)
+      }
+    }, relay)
+  } finally {
+    relay.close()
+  }
+})
+
+test('presenter camera remains visible at reduced quality and returns after recovery', async () => {
+  await twoCameraCall(async (sender, viewer) => {
+    const setBudget = (rate: number) => sender.evaluate(async rate => {
+      const state = window as unknown as TestWindow
+      await state.testBandwidth('Bea', rate)
+      return state.testBandwidthState('Bea')
+    }, rate)
+    const video = viewer.locator(share)
+    const otherCamera = sender.locator('figure[aria-label=Bea] video')
+    await expect(otherCamera).toBeVisible()
+    for (const [rate, plan] of [
+      [8_000_000, full],
+      [5_320_000, {share: 1080, camera: 480, fps: 24}],
+      [4_800_000, {share: 1080, camera: 480, fps: 24}],
+      [3_000_000, {share: 720, camera: 480, fps: 24}],
+      [1_500_000, {share: 480, camera: 480, fps: 15}],
+      [850_000, {share: 480, camera: 0, fps: 15}],
+      [8_000_000, full],
+    ] as const) {
+      expect(await setBudget(rate)).toEqual(plan)
+      await expect(viewer.locator(camera)).toHaveCount(plan.camera ? 1 : 0)
+      await expect(otherCamera).toBeVisible()
+      if (plan.camera) {
+        await expect.poll(async () => Math.abs((await received(viewer, camera)).height - plan.camera),
+          {timeout: 15000}).toBeLessThanOrEqual(8)
+      }
+      await expect.poll(async () => (await received(viewer, share)).height, {timeout: 15000}).toBe(plan.share)
+      const start = await received(viewer, share)
+      await expect.poll(async () => (await received(viewer, share)).frames - start.frames).toBeGreaterThan(10)
+      await expect(video).toBeVisible()
+      console.log('Estimated bps', rate, 'sender plan', plan, 'decoded share', await received(viewer, share))
+    }
+    await expect.poll(async () => (await received(viewer, camera)).frames).toBeGreaterThan(10)
+  })
 })
 
 async function received(page: Page, selector: string) {
@@ -193,7 +289,7 @@ test('silent P2P adapts each viewer independently, preserves movie audio and rec
     const steps: [number | null, VideoPlan][] = [
       [12_000_000, full],
       [6_000_000, {camera: 480, share: 1080, fps: 30}],
-      [3_000_000, {camera: 0, share: 720, fps: 24}],
+      [3_000_000, {camera: 480, share: 720, fps: 24}],
       [200_000, {camera: 0, share: 0, fps: 0}],
       [12_000_000, full],
       [null, full],
@@ -332,7 +428,7 @@ test('silent P2P reacts to a real UDP bottleneck and recovers', async () => {
       await checkMedia(viewer, full)
       relay.rate = 1_500_000
       const before = relay.forwarded
-      await expect.poll(async () => {
+      const sample = async () => {
         const plan = await state()
         const stats = await sender.evaluate(async () => {
           const pc = (window as unknown as TestWindow).peers[0]
@@ -342,6 +438,10 @@ test('silent P2P reacts to a real UDP bottleneck and recovers', async () => {
             item.type === 'outbound-rtp' && item.kind === 'video').map(item => item.qualityLimitationReason)}
         })
         console.log('UDP outgoing', plan, stats, relay.forwarded - before, relay.dropped)
+        return {plan, ...stats}
+      }
+      await expect.poll(async () => {
+        const {plan} = await sample()
         return plan.camera < full.camera && plan.share > 0 && plan.share < full.share
       }, {timeout: 35000, intervals: [2000]}).toBe(true)
       const reduced = await state()
@@ -350,8 +450,25 @@ test('silent P2P reacts to a real UDP bottleneck and recovers', async () => {
       await checkMedia(viewer, reduced)
       console.log('UDP bottleneck', {reduced, dropped: relay.dropped})
       relay.rate = Infinity
-      await expect.poll(state, {timeout: 35000}).toEqual(full)
-      await checkMedia(viewer, full)
+      // Removing the packet cap does not guarantee a high WebRTC estimate.
+      // Watch the real path for enough samples to upgrade and verify media at
+      // the supported tier. A low estimate must not force a full-rate probe.
+      let recovered = reduced
+      let eligible = 0
+      for (let i = 0; i < 20; i++) {
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        const {plan, available, reason} = await sample()
+        const supported = planVideo(defaultVideoSettings, true, true, 3, (available ?? 0) / 1.15)
+        const spare = supported.share > plan.share || (supported.share === plan.share && supported.camera > plan.camera) ||
+          (supported.share === plan.share && supported.camera === plan.camera && supported.fps > plan.fps)
+        const changed = plan.share !== recovered.share || plan.camera !== recovered.camera || plan.fps !== recovered.fps
+        eligible = !changed && spare && !reason.includes('bandwidth') ? eligible + 1 : 0
+        expect(eligible, 'The sender should advance after sustained headroom').toBeLessThan(5)
+        recovered = plan
+        if (plan.share === full.share && plan.camera === full.camera && plan.fps === full.fps) break
+      }
+      expect(recovered.share).toBeGreaterThan(0)
+      await checkMedia(viewer, recovered)
     }, relay)
   } finally {
     relay.close()

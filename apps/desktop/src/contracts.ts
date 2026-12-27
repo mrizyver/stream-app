@@ -14,6 +14,7 @@ export type PipSnapshot = {
 }
 export type PipEvent = 'shown' | 'hidden' | 'closed'
 export interface PipBridge {
+  arrange(box: import('./pip-position').PipBox): void
   onSnapshot(fn: (snapshot: PipSnapshot) => void): () => void
   setMedia(kind: 'camera' | 'mic', enabled: boolean): Promise<void>
   close(): Promise<void>

@@ -17,14 +17,24 @@
   border-radius: inherit;
   pointer-events: none;
 }
-.speaker-pip figcaption {
+.stage .speaker-pip figcaption {
   bottom: 6px;
   left: 6px;
-  max-width: calc(100% - 12px);
+  max-width: calc(50% - 44px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
+}
+.stage .speaker-pip [data-kind="person"] > .tile-audio {
+  top: 5px;
+  right: calc(50% - 14px);
+  width: 28px;
+  height: 28px;
+}
+.stage .speaker-pip:is(:hover, :focus-visible, :has(:focus-visible)) [data-kind="person"] > .tile-audio {
+  opacity: 1;
+  pointer-events: auto;
 }
 .speaker-pip .speaker-resize {
   position: absolute;

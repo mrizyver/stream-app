@@ -443,7 +443,7 @@ func playPause() throws {
         guard let event = NSEvent.otherEvent(
             with: .systemDefined, location: .zero,
             modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
-            timestamp: 0, windowNumber: 0, context: nil,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
             subtype: Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS),
             data1: (Int(NX_KEYTYPE_PLAY) << 16) | flags, data2: -1
         )?.cgEvent else {
@@ -451,7 +451,12 @@ func playPause() throws {
         }
         return event
     }
-    for event in events { event.post(tap: .cghidEventTap) }
+    // macOS processes media-key down and up separately. A zero-duration pair
+    // with an unset timestamp can be missed by the active player.
+    events[0].post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.035)
+    if let now = CGEvent(source: nil) { events[1].timestamp = now.timestamp }
+    events[1].post(tap: .cghidEventTap)
     print("toggle")
 }
 #endif

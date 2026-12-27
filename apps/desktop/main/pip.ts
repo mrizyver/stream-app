@@ -1,9 +1,10 @@
 import {app, BrowserWindow, ipcMain, screen} from 'electron'
 import {join} from 'node:path'
+import {readFileSync, writeFileSync} from 'node:fs'
+import {fitPip, pipRatio, validPipBox, type PipBox} from '../src/pip-position'
 import type {PipEvent, PipSnapshot} from '../src/contracts'
 
 const width = 320
-const height = 180
 const margin = 20
 const validName = (name: unknown) => typeof name === 'string' && name.length <= 64
 
@@ -28,8 +29,16 @@ function snapshot(value: PipSnapshot): PipSnapshot {
   return {name, frame, notice, media: {camera, mic, busy}}
 }
 
-export function floatingPip(main: BrowserWindow, dist: string, page: string) {
+export function floatingPip(main: BrowserWindow, dist: string, page: string, backgroundTest = false) {
   const url = page + '?pip=1'
+  const file = join(app.getPath('userData'), 'pip-position.json')
+  let position: PipBox | undefined
+  try {
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    if (validPipBox(saved)) position = saved
+  } catch {
+    // The first preview has no saved position.
+  }
   let enabled = false
   let floating: BrowserWindow | undefined
   let latest: PipSnapshot | undefined
@@ -42,6 +51,10 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
 
   function dismiss(manual = false) {
     const window = floating
+    if (window && position) {
+      try { writeFileSync(file, JSON.stringify(position), {mode: 0o600}) }
+      catch { /* Keep the position in memory when the profile is read-only. */ }
+    }
     floating = undefined
     latest = undefined
     ready = false
@@ -54,13 +67,22 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
     if (window && !window.isDestroyed()) window.destroy()
   }
 
+  function bounds(box: PipBox) {
+    const target = {x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width),
+      height: Math.round(box.width / pipRatio)}
+    const {workArea} = screen.getDisplayMatching(target)
+    const fitted = fitPip(box, workArea, margin)
+    return {x: Math.round(fitted.left), y: Math.round(fitted.top), width: Math.round(fitted.width),
+      height: Math.round(fitted.width / pipRatio)}
+  }
+
   function show() {
     if (!enabled || floating || main.isDestroyed() || main.isFocused()) return
     const {workArea} = screen.getDisplayMatching(main.getBounds())
     const window = new BrowserWindow({
-      x: workArea.x + workArea.width - width - margin,
-      y: workArea.y + workArea.height - height - margin,
-      width, height, show: false, frame: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
+      ...bounds(position ?? {left: workArea.x + workArea.width - width,
+        top: workArea.y + workArea.height - width / pipRatio, width}),
+      show: false, frame: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
       resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       backgroundColor: '#111418', title: 'Roomtone preview',
       type: process.platform === 'darwin' ? 'panel' : undefined,
@@ -123,6 +145,12 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
   ipcMain.handle('pip-close', (event, ...args) => {
     if (trusted(event) && !args.length) dismiss(true)
   })
+  ipcMain.on('pip-arrange', (event, box: unknown, ...extra: unknown[]) => {
+    if (!trusted(event) || !visible || !ready || extra.length || !validPipBox(box)) return
+    const next = bounds(box)
+    floating!.setBounds(next)
+    position = {left: next.x, top: next.y, width: next.width}
+  })
   ipcMain.handle('pip-media', (event, kind: unknown, value: unknown, ...extra) => {
     if (!trusted(event) || !visible || !ready || main.isDestroyed() || extra.length ||
         (kind !== 'camera' && kind !== 'mic') || typeof value !== 'boolean') return
@@ -135,7 +163,9 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
       if (typeof value !== 'boolean') throw Error('Invalid floating preview setting.')
       enabled = value
       if (!enabled) return dismiss()
-      show()
+      // An unfocused test launch is not a transition away from the call.
+      // Explicit blur and minimize events still exercise the real panel.
+      if (!backgroundTest) show()
     },
     update(value: PipSnapshot) {
       if (!enabled || !floating) return

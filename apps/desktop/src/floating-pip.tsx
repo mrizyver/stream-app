@@ -1,5 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
-import {PictureInPicture2, X} from 'lucide-react'
+import {PictureInPicture2} from 'lucide-react'
+import {PipButtons, usePipDrag} from './pip-controls'
+import {resizePip} from './pip-position'
 import {PlaybackPulse} from './share-controls'
 import {DeviceButton, IconButton} from './controls'
 import type {PipMedia, PipSnapshot} from './contracts'
@@ -96,7 +98,9 @@ export function PipControl({call, lastSpeaker, media, setMedia}: PipControls & {
 export function FloatingPip() {
   const [snapshot, setSnapshot] = useState<PipSnapshot>()
   useEffect(() => window.pip.onSnapshot(setSnapshot), [])
-  return <div className="floating-pip">
+  const position = () => ({left: window.screenX, top: window.screenY, width: window.innerWidth})
+  const drag = usePipDrag(position, window.pip.arrange)
+  return <div className="floating-pip" {...drag}>
     {snapshot?.frame ? <img src={snapshot.frame} alt=""/> :
       <b aria-hidden="true">{Array.from(snapshot?.name || '')[0]?.toUpperCase()}</b>}
     <span data-pip-speaker>{snapshot?.name}</span>
@@ -104,7 +108,6 @@ export function FloatingPip() {
     {snapshot?.media && <div className="pip-actions">
       <PipDevices media={snapshot.media} setMedia={window.pip.setMedia}/>
     </div>}
-    <IconButton className="pip-close" icon={X} label="Close picture-in-picture" tip="Close"
-      onClick={() => void window.pip.close()}/>
+    <PipButtons resize={() => window.pip.arrange(resizePip(position()))} close={() => void window.pip.close()}/>
   </div>
 }

@@ -1,9 +1,9 @@
-name: Two-hour call performance
+name: Call performance and recovery
 
 on:
   workflow_dispatch:
   push:
-    branches: [call-performance]
+    branches: [call-performance, call-recovery-checks]
 
 permissions:
   contents: read
@@ -26,11 +26,24 @@ jobs:
           architecture: arm64
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
+      - name: Check signaling recovery, camera fallback, playback and PiP
+        run: npm run e2e -- tests/bandwidth.spec.ts tests/remote-playback.spec.ts tests/layout.spec.ts -g "signaling reconnect|presenter camera remains|playback control starts|only the presenter|picture-in-picture controls|layouts focus" --reporter=list
       - name: Measure two muted Electron clients with a moving 1080p30 share and both cameras
+        if: always()
         env:
-          ROOMTONE_PERFORMANCE_SECONDS: '7200'
+          ROOMTONE_PERFORMANCE_SECONDS: ${{ github.ref_name == 'call-recovery-checks' && '120' || '7200' }}
           ROOMTONE_TEST: '1'
         run: npm run e2e -- tests/bandwidth.spec.ts -g "sustained 1080p30" --reporter=list
+      - name: Report decoded frames and camera pauses
+        if: always()
+        run: >-
+          node --input-type=module -e "
+          import {readFileSync,globSync} from 'node:fs';
+          for(const file of globSync('test-results/**/summary.json')){
+            const result=JSON.parse(readFileSync(file,'utf8'));
+            for(const feed of result.results) console.log('::notice::'+feed.feed+' '+feed.meanFps+' fps, missing '+feed.missingMs+' ms, freeze '+feed.freezeMs+' ms, longest render gap '+feed.longestRenderGapMs+' ms');
+          }"
       - if: always()
         uses: actions/upload-artifact@v4
         with:

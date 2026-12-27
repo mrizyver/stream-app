@@ -117,15 +117,22 @@ function summarize(rows: Row[], feed: Feed) {
     longestRenderGapMs: Math.max(...values.map(v => v.longest)), rendered, dropped, lost, freezeMs}
 }
 
-export async function measureCall(sender: Page, viewer: Page, seconds: number, info: TestInfo) {
+export async function measureCall(sender: Page, viewer: Page, seconds: number, info: TestInfo, phase?: string) {
   for (const page of [sender, viewer]) {
     await page.waitForFunction(() => (window as unknown as Probe).peers.at(-1)?.connectionState === 'connected')
+    await page.evaluate(() => {
+      const state = window as unknown as Probe
+      for (const render of Object.values(state.rendering ?? {})) {
+        render.longest = 0
+        render.last = 0
+      }
+    })
   }
   const read = async () => {
     const [host, guest] = await Promise.all([observe(sender, true), observe(viewer, false)])
     return {sender: host, viewer: guest}
   }
-  await expect.poll(async () => {
+  if (!phase) await expect.poll(async () => {
     const {sender, viewer} = await read()
     return sender.audioBytes > 0 && viewer.audioBytes > 0 &&
       [...sender.inbound, ...viewer.inbound].every(item => item.frames > 0) &&
@@ -133,7 +140,7 @@ export async function measureCall(sender: Page, viewer: Page, seconds: number, i
   }, {timeout: 45000, message: 'Both cameras, both audio directions and a decoded 1920×1080 stream'}).toBe(true)
   const rows: Row[] = []
   const start = performance.now()
-  const path = info.outputPath('samples.jsonl')
+  const path = info.outputPath(phase ? phase + '-samples.jsonl' : 'samples.jsonl')
   await writeFile(path, '')
   try {
     do {
@@ -154,18 +161,21 @@ export async function measureCall(sender: Page, viewer: Page, seconds: number, i
         rttP95Ms: percentile(rows.map(r => r.sender.rttMs), .95)}
       const json = JSON.stringify(report, null, 2)
       console.log(json)
-      await writeFile(join(info.outputDir, 'summary.json'), json)
+      await writeFile(join(info.outputDir, phase ? phase + '-summary.json' : 'summary.json'), json)
       if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, '### Call performance\n\n```json\n' + json + '\n```\n')
     }
   }
   expect(rows.at(-1)!.ms).toBeGreaterThanOrEqual(seconds * 1000)
+  const audio = {senderAudio: rows.at(-1)!.sender.audioBytes - rows[0].sender.audioBytes,
+    viewerAudio: rows.at(-1)!.viewer.audioBytes - rows[0].viewer.audioBytes}
+  if (phase) return audio
   for (const feed of streams) {
     const result = summarize(rows, feed)
     expect(result.frames, feed).toBeGreaterThan(0)
     expect(result.longestStallMs, feed).toBeLessThan(10000)
     expect(result.missingMs, feed).toBeLessThan(10000)
   }
-  for (const side of ['sender', 'viewer'] as const) {
-    expect(rows.at(-1)![side].audioBytes).toBeGreaterThan(rows[0][side].audioBytes)
-  }
+  expect(audio.senderAudio).toBeGreaterThan(0)
+  expect(audio.viewerAudio).toBeGreaterThan(0)
+  return audio
 }

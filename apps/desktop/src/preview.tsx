@@ -21,8 +21,9 @@ const icons = {
   speaker: {off: VolumeX, on: Volume2},
 }
 
-function PreviewControl({kind, device, choices, choose, onError, inputs, busy, videoSettings}: {
+function PreviewControl({kind, device, choices, choose, onError, inputs, busy, videoSettings, name}: {
   kind: Preview; device: Device; choices?: Device[]; choose?: (id: string) => void
+  name?: string
   videoSettings?: VideoSettings
   inputs: PreviewInputs; busy: boolean
   onError: (message: unknown, permission?: Problem['permission']) => void
@@ -122,7 +123,8 @@ function PreviewControl({kind, device, choices, choose, onError, inputs, busy, v
   const label = active ? 'Stop ' + kind : (kind === 'speaker' ? 'Test ' : 'Preview ') + kind
   return <div className={'preview-control ' + kind}>
     {kind === 'camera' && <div className="preview-frame">
-      {active && <video className="preview-video" ref={video} muted autoPlay playsInline/>}
+      {active ? <video className="preview-video" ref={video} muted autoPlay playsInline/> :
+        name && <b className="initial" aria-hidden="true">{Array.from(name)[0]?.toUpperCase()}</b>}
     </div>}
     <div className="preview-row">
       {choices && choose ? <select aria-label={'Preview ' + kind + ' device'} value={id} disabled={busy}
@@ -145,7 +147,7 @@ export function DevicePreview({devices, output, preferences, choose, onError, in
   const speaker = devices.find(item => item.kind === 'audiooutput' && item.deviceId === output)
   return <div className="preview">
     <PreviewControl kind="camera" inputs={inputs} busy={busy} device={selectedInput(devices, 'camera', preferences.history.camera)}
-      videoSettings={preferences.videoSettings}
+      videoSettings={preferences.videoSettings} name={preferences.name.trim()}
       choices={deviceChoices(devices, 'camera')} choose={id => choose('camera', id)} onError={onError}/>
     <PreviewControl kind="microphone" inputs={inputs} busy={busy} device={selectedInput(devices, 'mic', preferences.history.mic)}
       choices={deviceChoices(devices, 'mic')} choose={id => choose('mic', id)} onError={onError}/>

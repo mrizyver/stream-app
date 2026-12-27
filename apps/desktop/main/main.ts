@@ -13,6 +13,12 @@ import {startTabAudio} from './tab-audio'
 import {createDiagnostics,logStartup} from './diagnostics'
 
 const testMode=!app.isPackaged && process.env.ROOMTONE_TEST==='1'
+// Keep ordinary test windows off the desktop. Native capture needs a real
+// window, and OS-level tests can explicitly opt into the normal launch path.
+const backgroundTest=testMode && process.env.ROOMTONE_BROWSER_TEST!=='1' &&
+  process.env.ROOMTONE_TEST_WINDOWS!=='desktop'
+const inactiveTest=backgroundTest && process.env.ROOMTONE_TEST_WINDOWS==='inactive' &&
+  process.env.XDG_SESSION_TYPE!=='wayland'
 // Opt in only for the isolated, uniquely named browser fixture.
 const testWindow=testMode && process.env.ROOMTONE_BROWSER_TEST==='1' &&
   /^RoomtoneProbe[a-f0-9]{32}$/.test(process.env.ROOMTONE_TEST_WINDOW ?? '')
@@ -63,7 +69,7 @@ function receive(args:string[]) {
   try { invite=parseInvite(raw) } catch {return}
   if(win&&!win.isDestroyed()){
     win.webContents.send('invite',invite)
-    win.focus()
+    if(!backgroundTest)win.focus()
   }
 }
 app.on('open-url',(event,url)=>{event.preventDefault();receive([url])})
@@ -177,11 +183,11 @@ async function playbackCommand(command:'playback-access'|'play-pause', args:unkn
   if(args.length)throw Error('Playback commands take no arguments.')
   const expected=command==='playback-access'?'ready':'toggle'
   if(testMode)return expected
+  const started=performance.now()
   const log=(status:string)=>{
-    diagnostics.log(command,status)
+    diagnostics.log(command,status+' after '+Math.round(performance.now()-started)+' ms')
     console.info('[roomtone:playback]',process.platform,command,status)
   }
-  log('started')
   const timeout=platform==='windows' && command==='playback-access'?12000:3000
   const result=await promisify(execFile)(helper,[command],{timeout,windowsHide:true})
     .catch(error=>{
@@ -207,7 +213,7 @@ async function playbackCommand(command:'playback-access'|'play-pause', args:unkn
     log('unexpected-response')
     throw Error('Playback control was not confirmed.')
   }
-  log(expected)
+  log(command==='play-pause'?'sent; player state unknown':expected)
   return expected
 }
 app.whenReady().then(async()=>{
@@ -310,7 +316,9 @@ app.whenReady().then(async()=>{
   handle('start-capture',startCapture)
   handle('stop-capture',stop)
   win=new BrowserWindow({width:1230,height:820,minWidth:850,minHeight:580,backgroundColor:'#111418',
+    show:!backgroundTest,
     webPreferences:{preload:join(dist,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,
+    backgroundThrottling:!backgroundTest,
     disableHtmlFullscreenWindowResize:process.platform==='darwin',
     additionalArguments:['--invite-origin='+inviteOrigin,...(testMode?['--roomtone-test']:[]),
       ...(tabSound?['--roomtone-tab-audio']:[])]}})
@@ -319,7 +327,7 @@ app.whenReady().then(async()=>{
     if(event.level==='error')diagnostics.log('renderer error',event.message)
   })
   win.webContents.on('render-process-gone',(_,details)=>diagnostics.log('renderer stopped',details.reason))
-  pip=floatingPip(win,dist,page)
+  pip=floatingPip(win,dist,page,backgroundTest)
   handle('pip-enable',(enabled:boolean)=>pip!.setEnabled(enabled))
   handle('pip-update',snapshot=>pip!.update(snapshot))
   if(process.platform==='darwin'){
@@ -340,6 +348,7 @@ app.whenReady().then(async()=>{
   win.webContents.on('did-start-navigation',release)
   win.on('closed',release)
   await win.loadURL(page)
+  if(inactiveTest)win.showInactive()
 })
 app.on('before-quit',release)
 app.on('window-all-closed',()=>app.quit())

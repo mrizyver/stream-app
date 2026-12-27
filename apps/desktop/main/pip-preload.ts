@@ -2,6 +2,7 @@ import {contextBridge, ipcRenderer} from 'electron'
 import type {PipBridge, PipSnapshot} from '../src/contracts'
 
 const pip: PipBridge = {
+  arrange: box => ipcRenderer.send('pip-arrange', box),
   onSnapshot(fn) {
     const handler = (_: Electron.IpcRendererEvent, snapshot: PipSnapshot) => fn(snapshot)
     ipcRenderer.on('pip-snapshot', handler)

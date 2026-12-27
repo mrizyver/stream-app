@@ -1,5 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest'
-import {PlaybackControl, type PlaybackMessage} from './playback-control'
+import {PlaybackControl, playbackSpace, type PlaybackMessage} from './playback-control'
 import type {PlaybackResult} from './contracts'
 
 function setup() {
@@ -13,6 +13,15 @@ function setup() {
 }
 
 afterEach(() => vi.useRealTimers())
+
+it('recognizes the physical Space key when the keyboard layout omits its character', () => {
+  const space = {key: 'Unidentified', code: 'Space'} as KeyboardEvent
+  expect(playbackSpace(space)).toBe(true)
+  expect(playbackSpace({...space, key: ' ', code: ''})).toBe(true)
+  expect(playbackSpace({...space, isComposing: true})).toBe(false)
+  expect(playbackSpace({...space, ctrlKey: true})).toBe(false)
+  expect(playbackSpace({...space, code: 'Enter'})).toBe(false)
+})
 
 it('grants each viewer once per share and preserves explicit revocation across roster updates', () => {
   const {control, send, active} = setup()
@@ -117,6 +126,65 @@ it('times out without retrying a toggle whose outcome is unknown', async () => {
   await vi.advanceTimersByTimeAsync(5000)
   await failed
   expect(send).toHaveBeenCalledTimes(1)
+})
+
+it.each(['request', 'result'])('recovers a lost %s with one native command and one notification', async lost => {
+  vi.useFakeTimers()
+  const host = setup()
+  const viewer = setup()
+  const notify = vi.fn()
+  const presenter = new PlaybackControl(host.active, host.send, host.command, vi.fn(), host.report, host.connected, notify)
+  let dropped = false
+  host.send.mockImplementation((_peer, message) => {
+    if (lost === 'result' && message.type === 'result' && !dropped) dropped = true
+    else void viewer.control.receive('alex', message)
+    return true
+  })
+  viewer.send.mockImplementation((_peer, message) => {
+    if (lost === 'request' && !dropped) dropped = true
+    else void presenter.receive('bea', message)
+    return true
+  })
+  presenter.setGrant('movie', 'bea', true)
+  const pending = viewer.control.toggle('alex', 'movie')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(viewer.send).toHaveBeenCalledTimes(2)
+  expect(viewer.send.mock.calls[0]).toEqual(viewer.send.mock.calls[1])
+  await expect(pending).resolves.toBe('toggle')
+  expect(host.command).toHaveBeenCalledTimes(1)
+  expect(notify).toHaveBeenCalledTimes(1)
+})
+
+it('cancels the acknowledgement retry if the presenter revokes access', async () => {
+  vi.useFakeTimers()
+  const {control, send} = setup()
+  const scope = {share: 'movie', grant: crypto.randomUUID()}
+  await control.receive('alex', {type: 'grant', ...scope, replay: true})
+  const pending = expect(control.toggle('alex', 'movie')).rejects.toThrow('denied')
+  await control.receive('alex', {type: 'revoke', ...scope})
+  await vi.advanceTimersByTimeAsync(1000)
+  await pending
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it('does not execute or acknowledge an in-flight duplicate before the helper responds', async () => {
+  const {control, command, send} = setup()
+  let finish!: (result: PlaybackResult) => void
+  command.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  control.setGrant('movie', 'bea', true)
+  const request = {type: 'play-pause', share: 'movie', grant: send.mock.calls[0][1].grant, sequence: 1}
+  const pending = control.receive('bea', request)
+  await control.receive('bea', request)
+  expect(command).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenCalledOnce()
+  finish('pause')
+  await pending
+  await control.receive('bea', request)
+  expect(command).toHaveBeenCalledOnce()
+  expect(send).toHaveBeenLastCalledWith('bea', {...request, type: 'result', result: 'pause'})
+  control.setGrant('movie', 'bea', false)
+  await control.receive('bea', request)
+  expect(send).toHaveBeenLastCalledWith('bea', {...request, type: 'result', result: 'denied'})
 })
 
 it('waits for the exact share when a grant arrives before media and discards it on disconnect', async () => {

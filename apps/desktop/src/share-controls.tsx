@@ -2,6 +2,7 @@ import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState} from '
 import {CircleAlert, CirclePlay, LockKeyhole, Pause, Play, ShieldCheck, ShieldOff} from 'lucide-react'
 import {IconButton} from './controls'
 import type {Call} from './session'
+import {playbackSpace} from './playback-control'
 
 export function PlaybackPulse() {
   return <div data-playback-notice className="playback-pulse" role="status" aria-label="Play or pause sent">
@@ -99,7 +100,7 @@ export function usePlaybackControl(call: Call, owner: string, shareId: string, s
   useLayoutEffect(() => {
     if (!shortcut) return
     const onSpace = (event: KeyboardEvent) => {
-      if (event.key !== ' ' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+      if (!playbackSpace(event)) return
       if (document.querySelector('.leave-confirmation:modal') || (local && document.querySelector('dialog:modal'))) return
       // Capture both phases before a focused button, field or dialog can use Space.
       event.preventDefault()

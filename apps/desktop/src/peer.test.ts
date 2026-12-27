@@ -1,10 +1,83 @@
 import {afterEach, expect, it, vi} from 'vitest'
 import {Peer, type Publication} from './peer'
 import {defaultVideoSettings} from './quality'
+import {encodeSource} from './contracts'
 
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+function recoveryPeer() {
+  vi.useFakeTimers()
+  const log = vi.fn()
+  vi.stubGlobal('window', {desktop: {logEvent: log}})
+  const restart = vi.fn()
+  const rebuild = vi.fn()
+  const fail = vi.fn()
+  const track = {kind: 'video', readyState: 'live'}
+  const receiver = {track}
+  const report = {id: 'video', mid: '1', type: 'inbound-rtp', kind: 'video',
+    bytesReceived: 100, framesDecoded: 10, timestamp: 2000, freezeCount: 0}
+  vi.stubGlobal('RTCPeerConnection', class {
+    connectionState = 'connected'
+    signalingState = 'stable'
+    restartIce = restart
+    async getStats() { return new Map([[report.id, {...report}]]) }
+    close() {}
+  })
+  const peer = new Peer({identity: 'one', name: 'Alex'}, true, true, () => defaultVideoSettings,
+    vi.fn(), vi.fn(), fail, rebuild)
+  const pc = peer.connection
+  const change = (state: RTCPeerConnectionState) => {
+    Object.defineProperty(pc, 'connectionState', {value: state, configurable: true})
+    pc.onconnectionstatechange?.(new Event('connectionstatechange'))
+  }
+  pc.ontrack?.({receiver, track, transceiver: {mid: '1'}} as unknown as RTCTrackEvent)
+  peer.signal({sources: [{mid: '1', name: encodeSource({kind: 'camera', id: 'camera', label: 'Camera'}), muted: false}]})
+  return {peer, change, restart, rebuild, fail, report, log}
+}
+
+it('retries ICE once, then rebuilds a failed transport without repeating errors', async () => {
+  const {peer, change, restart, rebuild, fail} = recoveryPeer()
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    change('disconnected')
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(restart).toHaveBeenCalledOnce()
+    change('failed')
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(restart).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(rebuild).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(rebuild).toHaveBeenCalledOnce()
+    expect(fail).not.toHaveBeenCalled()
+  } finally { peer.close() }
+})
+
+it('logs the first new decoded frame after reconnect and coalesces repeated freezes', async () => {
+  const {peer, change, report, log, rebuild} = recoveryPeer()
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    change('disconnected')
+    await vi.advanceTimersByTimeAsync(4000)
+    change('connected')
+    await vi.advanceTimersByTimeAsync(200)
+    expect(log.mock.calls.flat().join(' ')).not.toContain('first decoded video')
+    report.framesDecoded++
+    await vi.advanceTimersByTimeAsync(200)
+    expect(log.mock.calls.flat().join(' ')).toContain('first decoded video after 4400 ms')
+    for (let i = 0; i < 6; i++) {
+      report.freezeCount++
+      report.framesDecoded += 60
+      report.bytesReceived += 250000
+      report.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(log.mock.calls.filter(([, entry]) => entry.includes('video freeze'))).toHaveLength(1)
+    expect(rebuild).not.toHaveBeenCalled()
+  } finally { peer.close() }
 })
 
 it('keeps negotiated device senders independent and reserves separate slots for screen media', async () => {

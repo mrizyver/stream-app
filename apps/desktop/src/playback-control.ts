@@ -4,7 +4,8 @@ type Scope = {share: string; grant: string}
 type Request = Scope & {sequence: number}
 type Result = PlaybackResult | 'denied' | 'failed'
 export type PlaybackMessage =
-  | (Scope & {type: 'grant' | 'revoke'})
+  | (Scope & {type: 'grant'; replay?: true})
+  | (Scope & {type: 'revoke'})
   | (Request & {type: 'play-pause'})
   | (Request & {type: 'result'; result: Result})
 
@@ -12,8 +13,14 @@ type Pending = {
   resolve: (result: PlaybackResult) => void
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
+  retry?: ReturnType<typeof setTimeout>
 }
-type Grant = Request & {pending?: Pending; waiting?: ReturnType<typeof setTimeout>}
+type Grant = Request & {pending?: Pending; waiting?: ReturnType<typeof setTimeout>; replay?: boolean; result?: Result}
+
+export function playbackSpace(event: KeyboardEvent) {
+  return (event.key === ' ' || event.code === 'Space') && !event.isComposing &&
+    !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+}
 
 function valid(value: unknown): value is PlaybackMessage {
   if (!value || typeof value !== 'object') return false
@@ -72,7 +79,7 @@ export class PlaybackControl {
       this.send(peer, {type: 'revoke', share, grant: previous.grant})
     } else if (allowed && this.active(peer, share, true) && previous?.share !== share) {
       const grant = crypto.randomUUID()
-      if (!this.send(peer, {type: 'grant', share, grant})) {
+      if (!this.send(peer, {type: 'grant', share, grant, replay: true})) {
         this.report(Error('Playback control unavailable.'))
         return
       }
@@ -86,11 +93,31 @@ export class PlaybackControl {
     const grant = this.received.get(peer)
     if (!grant || !this.canControl(peer, share)) return Promise.reject(Error('Playback control denied.'))
     if (grant.pending) return Promise.reject(Error('Waiting for the presenter.'))
+    const started = performance.now()
     return new Promise<PlaybackResult>((resolve, reject) => {
       const sequence = ++grant.sequence
       const timer = setTimeout(() => this.finish(grant, 'failed'), 5000)
-      grant.pending = {resolve, reject, timer}
-      if (!this.send(peer, {type: 'play-pause', share, grant: grant.grant, sequence})) {
+      const log = (result: string) => globalThis.window?.desktop?.logEvent?.('source',
+        'viewer playback ' + result + ' after ' + Math.round(performance.now() - started) + ' ms')
+      grant.pending = {timer, resolve: result => {
+        log(result === 'toggle' ? 'sent; player state unknown' : result)
+        resolve(result)
+      }, reject: error => {
+        log(error.message)
+        reject(error)
+      }}
+      const request = {type: 'play-pause', share, grant: grant.grant, sequence} as const
+      // Only replay an identical request to a presenter that caches its result.
+      // A new sequence would toggle an already paused player back to playing.
+      if (grant.replay) {
+        grant.pending.retry = setTimeout(() => {
+          if (grant.pending && grant.sequence === sequence && this.canControl(peer, share)) {
+            globalThis.window?.desktop?.logEvent?.('source', 'viewer playback acknowledgement delayed; resending same request')
+            this.send(peer, request)
+          }
+        }, 1000)
+      }
+      if (!this.send(peer, request)) {
         this.finish(grant, 'failed')
       }
     })
@@ -100,6 +127,7 @@ export class PlaybackControl {
     const pending = grant.pending
     if (!pending) return
     clearTimeout(pending.timer)
+    clearTimeout(pending.retry)
     grant.pending = undefined
     if (result === 'denied') pending.reject(Error('Playback control denied.'))
     else if (result === 'failed') pending.reject(Error('Play/Pause failed.'))
@@ -122,7 +150,7 @@ export class PlaybackControl {
       const previous = this.received.get(peer)
       if (previous?.grant === grant) return
       this.forget(peer)
-      const current: Grant = {share, grant, sequence: 0}
+      const current: Grant = {share, grant, sequence: 0, replay: value.replay === true}
       // Signaling can arrive before WebRTC finishes attaching the video.
       // A pending grant cannot authorize a command without the exact live share.
       if (!this.active(peer, share, false)) {
@@ -145,16 +173,22 @@ export class PlaybackControl {
       }
       // Consume the sequence before awaiting IPC. A retry or a late packet
       // must never toggle the original player twice.
+      if (sequence === permission.sequence && permission.result) reply(permission.result)
       if (sequence <= permission.sequence) return
       permission.sequence = sequence
+      permission.result = undefined
       try {
         const result = await this.toggleLocal()
-        if (this.granted.get(peer) === permission) {
+        if (this.granted.get(peer) === permission && permission.sequence === sequence) {
+          permission.result = result
           reply(result)
           this.notify?.(peer, share)
         }
       } catch {
-        if (this.granted.get(peer) === permission) reply('failed')
+        if (this.granted.get(peer) === permission && permission.sequence === sequence) {
+          permission.result = 'failed'
+          reply('failed')
+        }
       }
       return
     }

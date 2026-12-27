@@ -53,6 +53,8 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
   shortcut: PlaybackShortcut; select: () => void
 }) {
   const {allowed, overlay, button} = usePlaybackControl(call, share.owner, share.sourceId, shortcut)
+  const [hideSpeaker, setHideSpeaker] = useState(false)
+  useEffect(() => { if (!fullscreen) setHideSpeaker(false) }, [fullscreen])
   return <figure data-kind="share" data-focus={focused} aria-label={share.name + ' · ' + share.label}
     data-playback-target={shortcut === 'toggle' && allowed}
     tabIndex={0} aria-keyshortcuts={allowed ? 'Space' : undefined}
@@ -71,7 +73,8 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
     <TileAudio call={call} outputs={outputs} owner={share.owner} name={share.name} shareId={share.sourceId}/>
     <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
       onClick={event => toggleFullscreen(share.id, event.currentTarget.parentElement!)}/>
-    {fullscreen && speaker && <SpeakerPip name={speaker.name}>
+    {fullscreen && speaker && !hideSpeaker && <SpeakerPip name={speaker.name} preferences={call.preferences}
+      close={() => setHideSpeaker(true)}>
       <PersonTile call={call} outputs={outputs} person={{...speaker, notice: call.playbackNotice?.id}} speaking={speaking}/>
       <div className="pip-actions"><PipDevices media={media} setMedia={setMedia}/></div>
     </SpeakerPip>}
@@ -111,10 +114,10 @@ export function Stage({call, outputs, layout, speakers, media, setMedia}: PipCon
   const local = call.identity
   const people: Person[] = []
   const shares: Share[] = []
-  for (const participant of [...call.participants.values(), {identity: local, name: 'You'}]) {
+  for (const participant of [...call.participants.values(), {identity: local, name: call.preferences.name.trim()}]) {
     const id = participant.identity
     const mine = id === local
-    const name = mine ? 'You' : participant.name || 'Guest'
+    const name = participant.name || 'Guest'
     const sources = mine ? [...call.outgoing.values()] :
       [...call.incoming.values()].filter(item => item.key.startsWith(id + '/'))
     const camera = sources.find(item => item.source.kind === 'camera' && !item.muted)
@@ -123,7 +126,7 @@ export function Stage({call, outputs, layout, speakers, media, setMedia}: PipCon
     people.push({id, name, camera, muted, notice})
     for (const item of sources) {
       if (item.source.kind === 'share') {
-        shares.push({...item, id: id + '/' + item.source.id, sourceId: item.source.id, owner: id, name, label: item.source.label})
+        shares.push({...item, id: id + '/' + item.source.id, sourceId: item.source.id, owner: id, name: mine ? 'You' : name, label: item.source.label})
       }
     }
   }

@@ -1,4 +1,5 @@
 import type {Device} from './contracts'
+import {validPipBox, type PipBox} from './pip-position'
 import {cameraHeights, defaultVideoSettings, frameRates, shareHeights} from './quality'
 
 export const preferencesKey = 'roomtone.preferences.v1'
@@ -32,6 +33,7 @@ export class Preferences {
   layout: Layout = 'Auto'
   speakersMuted = false
   shareSound = true
+  speakerPip?: PipBox
   videoSettings = {...defaultVideoSettings}
   readonly history: Record<Choice, string[]> = {
     mic: [], camera: [], output: [], app: [], screen: [],
@@ -45,6 +47,7 @@ export class Preferences {
       if (layouts.includes(saved.layout)) this.layout = saved.layout
       this.speakersMuted = saved.speakersMuted === true
       this.shareSound = saved.shareSound !== false
+      if (validPipBox(saved.speakerPip)) this.speakerPip = saved.speakerPip
       const video = saved.videoSettings
       if (cameraHeights.includes(video?.camera)) this.videoSettings.camera = video.camera
       if (shareHeights.includes(video?.share)) this.videoSettings.share = video.share
@@ -90,7 +93,7 @@ export class Preferences {
     try {
       this.storage.setItem(preferencesKey, JSON.stringify({
         name: this.name, layout: this.layout, speakersMuted: this.speakersMuted, history: this.history, gains: [...this.gains],
-        videoSettings: this.videoSettings, shareSound: this.shareSound,
+        videoSettings: this.videoSettings, shareSound: this.shareSound, speakerPip: this.speakerPip,
       }))
     } catch {
       // Keep using the in-memory preferences when storage is disabled or full.
