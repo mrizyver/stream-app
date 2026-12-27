@@ -27,6 +27,9 @@
 .stage:is([data-layout="spotlight"], [data-layout="fullscreen"]) > figure { height: 100% }
 .stage[data-layout="fullscreen"] { background: black }
 .stage[data-layout="fullscreen"] > figure { border-radius: 0 }
+/* The fullscreen figure handles pointer activity. Keep a composited video
+   surface from intercepting the toolbar on platforms with native overlays. */
+.stage[data-layout="fullscreen"] > figure > video { pointer-events: none }
 .stage figure {
   position: relative;
   display: grid;

@@ -394,6 +394,11 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await expect(devices).toHaveCSS('opacity', '0')
   await guest.mouse.move(30, 200)
   await expect(devices).toHaveCSS('opacity', '1')
+  // Follow the pointer into the control strip before the inactivity timer
+  // expires, even when a slow desktop is still transitioning to fullscreen.
+  await guest.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2)
+  await expect(devices).toHaveAttribute('data-active', 'false')
+  await expect(devices).toHaveCSS('opacity', '1')
   await button(devices, 'Camera devices').click()
   await expect(devices.getByRole('combobox', {name: 'Camera'})).toBeVisible()
   await guest.keyboard.press('Escape')
