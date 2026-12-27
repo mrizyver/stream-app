@@ -6,7 +6,9 @@ The [download site](https://roomtone-downloads.pages.dev/) runs on the free Clou
 
 Use Node 22.20.0. Run `npm ci` in the repository root for Playwright. From `apps/site`, run `npm run dev` and open [the preview](http://127.0.0.1:8788/). With the preview running, use `npm test` in another terminal. Browser checks use Chrome with muted audio. The tests generate temporary fixtures with the desktop manifest tool and intercept only the test browser's requests.
 
-Run `npm run deploy` from `apps/site` with Wrangler authorized for Pages on the account that owns the project. This uploads `public/` and compiles `functions/` for the production branch `main`. Check the production URL and `/api/release` afterward. The room service has its own deployment.
+The [Roomtone downloads workflow](../../.github/workflows/pages.yml) tests the site for pull requests to `main`. Pull requests from this repository get a preview at `https://pr-<number>.roomtone-downloads.pages.dev`. Forks run the tests without deployment credentials. Pushes to `main`, including merges, deploy production. Each deployment checks the homepage and validates the release manifest at `/api/release`.
+
+Configure `CLOUDFLARE_ACCOUNT_ID` as a GitHub Actions variable and `CLOUDFLARE_API_TOKEN` as a secret with Pages Edit on that account. For manual recovery, run `npm run deploy` from `apps/site` with Wrangler authorized for Pages. The room service has its own deployment.
 
 ## Release lookup
 
