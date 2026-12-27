@@ -53,11 +53,11 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
       BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
     if (relay) await page.exposeFunction('relayCandidate', (candidate: string) =>
       relay.candidate(name === 'Alex' ? 1 : 0, candidate))
-    await page.evaluate(sustained => {
+    await page.evaluate(({sustained, smallMarker}) => {
       const state = window as unknown as TestWindow
       state.fullResolutionMovie = true
       state.movieMotion = sustained || !!state.relayCandidate
-      if (sustained) Object.assign(window, {movieOnly: true})
+      if (sustained) Object.assign(window, {movieOnly: true, smallMarker})
       state.peers = []
       state.trackStreams = new Map()
       state.signals = []
@@ -88,7 +88,7 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
           if (address) await super.addIceCandidate({...candidate, candidate: address})
         }
       }
-    }, sustained)
+    }, {sustained, smallMarker: process.env.ROOMTONE_MARKER_TRIAL === '1'})
     await page.getByLabel('Your name').fill(name)
     await page.getByRole('button', {name: invite ? 'Join room' : 'Create a room', exact: true}).click()
     await page.waitForFunction(() => typeof (window as unknown as TestWindow).testBandwidth === 'function')

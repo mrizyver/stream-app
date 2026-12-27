@@ -87,6 +87,7 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     }
     ctx.putImageData(pixels, 0, 0)
   }
+  const smallMarker = (window as Window & {smallMarker?: boolean}).smallMarker
   const video = canvas.captureStream(30).getVideoTracks()[0]
   const start = context.currentTime
   const timestamps: number[] = []
@@ -117,14 +118,15 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     if (number === lastVideo) return
     if (Math.floor(number / 30) !== Math.floor(lastVideo / 30)) timestamps.push(Date.now())
     lastVideo = number
-    draw.fillStyle = number % 30 < 3 ? 'white' : '#162d45'
+    draw.fillStyle = !smallMarker && number % 30 < 3 ? 'white' : '#162d45'
     draw.fillRect(0, 0, canvas.width, canvas.height)
-    if (options.movieMotion && number % 30 >= 3) {
+    if (options.movieMotion && (smallMarker || number % 30 >= 3)) {
       const x = number * 4 % texture.width
       draw.drawImage(texture, x, 0, canvas.width / 2, canvas.height / 2)
       draw.drawImage(texture, x - texture.width, 0, canvas.width / 2, canvas.height / 2)
     }
     draw.fillStyle = '#ff9258'
+    if (smallMarker && number % 30 < 3) { draw.fillStyle = 'white'; draw.fillRect(0,0,64,64); draw.fillStyle = '#ff9258' }
     draw.font = 'bold 84px monospace'
     draw.fillText(String(number).padStart(6, '0'), 155, 204)
   }, 10)
