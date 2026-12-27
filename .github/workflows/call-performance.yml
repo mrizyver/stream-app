@@ -1,0 +1,42 @@
+name: Two-hour call performance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [call-performance]
+
+permissions:
+  contents: read
+
+jobs:
+  call:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+          architecture: arm64
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Measure two muted Electron clients with a moving 1080p30 share and both cameras
+        env:
+          ROOMTONE_PERFORMANCE_SECONDS: '7200'
+          ROOMTONE_TEST: '1'
+        run: npm run e2e -- tests/bandwidth.spec.ts -g "sustained 1080p30" --reporter=list
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            test-results/**/samples.jsonl
+            test-results/**/summary.json
+          retention-days: 7
+          if-no-files-found: warn

@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {createSocket} from 'node:dgram'
 import {once} from 'node:events'
 import type {VideoPlan} from '../apps/desktop/src/quality'
+import {measureCall} from './performance'
 
 type TestWindow = Window & {
   fullResolutionMovie: boolean
@@ -24,7 +25,7 @@ const camera = 'figure[data-kind=person][aria-label=Alex] video'
 const share = 'figure[data-kind=share] video'
 
 async function withClients(run: (launch: (name: string, invite?: string) => Promise<Page>) => Promise<void>,
-                           relay?: UdpRelay) {
+                           relay?: UdpRelay, sustained = false) {
   const clients: ElectronApplication[] = []
   const profiles: string[] = []
   async function launch(name: string, invite?: string) {
@@ -35,6 +36,8 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
     const client = await electron.launch({
       args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
         ...(relay ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
+        ...(sustained ? ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+          '--disable-background-timer-throttling'] : []),
         ...(invite ? [invite] : [])],
       env,
     })
@@ -44,10 +47,11 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
       BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
     if (relay) await page.exposeFunction('relayCandidate', (candidate: string) =>
       relay.candidate(name === 'Alex' ? 1 : 0, candidate))
-    await page.evaluate(() => {
+    await page.evaluate(sustained => {
       const state = window as unknown as TestWindow
       state.fullResolutionMovie = true
-      state.movieMotion = !!state.relayCandidate
+      state.movieMotion = sustained || !!state.relayCandidate
+      if (sustained) Object.assign(window, {movieOnly: true})
       state.peers = []
       state.receivers = {}
       const Original = window.RTCPeerConnection
@@ -62,7 +66,7 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
           if (address) await super.addIceCandidate({...candidate, candidate: address})
         }
       }
-    })
+    }, sustained)
     await page.getByLabel('Your name').fill(name)
     await page.getByRole('button', {name: invite ? 'Join room' : 'Create a room', exact: true}).click()
     await page.waitForFunction(() => typeof (window as unknown as TestWindow).testBandwidth === 'function')
@@ -80,6 +84,25 @@ async function publish(sender: Page) {
   await sender.getByRole('button', {name: 'Turn camera on', exact: true}).click()
   await sender.getByRole('button', {name: 'Test movie', exact: true}).click()
 }
+
+test('sustained 1080p30 presentation with two cameras', async ({}, info) => {
+  const seconds = Number(process.env.ROOMTONE_PERFORMANCE_SECONDS ?? 0)
+  test.skip(!seconds, 'Set ROOMTONE_PERFORMANCE_SECONDS to enable the sustained run')
+  expect(Number.isInteger(seconds) && seconds >= 10 && seconds <= 7200).toBe(true)
+  test.setTimeout((seconds + 300) * 1000)
+  await withClients(async launch => {
+    const sender = await launch('Alex')
+    const viewer = await launch('Bea', await sender.evaluate(() => window.testInvite))
+    for (const page of [sender, viewer]) {
+      await expect(page.getByText('connected · 2 people')).toBeVisible()
+      await page.getByRole('button', {name: 'Turn microphone on', exact: true}).click()
+      await expect(page.getByRole('button', {name: 'Mute microphones', exact: true})).toBeVisible()
+    }
+    await viewer.getByRole('button', {name: 'Turn camera on', exact: true}).click()
+    await publish(sender)
+    await measureCall(sender, viewer, seconds, info)
+  }, undefined, true)
+})
 
 async function received(page: Page, selector: string) {
   return page.evaluate(async selector => {

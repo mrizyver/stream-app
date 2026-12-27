@@ -1,0 +1,171 @@
+import {expect, type Page, type TestInfo} from '@playwright/test'
+import {appendFile, writeFile} from 'node:fs/promises'
+import {join} from 'node:path'
+
+const streams = ['share', 'presenterCamera', 'viewerCamera'] as const
+type Feed = typeof streams[number]
+type Rendering = {element: HTMLVideoElement; last: number; frames: number; gaps: number; longest: number}
+type Probe = {
+  peers: RTCPeerConnection[]
+  rendering: Record<string, Rendering>
+  mids: Record<string, string>
+  testBandwidthState(name: string): {camera: number; share: number; fps: number}
+}
+
+// Keep sender and receiver evidence separate. A paused track can lose its
+// video element entirely, so the receiver is identified by its transceiver.
+async function observe(page: Page, presenter: boolean) {
+  return page.evaluate(async presenter => {
+    const state = window as unknown as Probe
+    const pc = state.peers.at(-1)!
+    const stats = [...(await pc.getStats()).values()]
+    const pair = stats.find(r => r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded')
+    const plan = pc.connectionState === 'closed' ? {camera: 0, share: 0, fps: 0} :
+      state.testBandwidthState(presenter ? 'Bea' : 'Alex')
+    const signals = stats.filter(r => r.type === 'inbound-rtp' && r.kind === 'audio')
+    const feeds = presenter ? ['viewerCamera'] : ['share', 'presenterCamera']
+    state.rendering ??= {}
+    state.mids ??= {}
+    const inbound = feeds.map(feed => {
+      const selector = feed === 'share' ? 'figure[data-kind=share] video' :
+        'figure[data-kind=person][data-local=false] video'
+      const video = document.querySelector<HTMLVideoElement>(selector)
+      let render = state.rendering[feed]
+      if (video && render?.element !== video) {
+        render = state.rendering[feed] = {element: video, last: 0, frames: 0, gaps: 0, longest: 0}
+        const frame = (now: number) => {
+          if (!video.isConnected) return
+          const gap = now - render.last
+          if (render.last && gap >= 500) {
+            render.gaps++
+            render.longest = Math.max(render.longest, gap)
+          }
+          render.last = now
+          render.frames++
+          video.requestVideoFrameCallback(frame)
+        }
+        video.requestVideoFrameCallback(frame)
+      }
+      const track = (video?.srcObject as MediaStream | null)?.getVideoTracks()[0]
+      const mid = pc.getTransceivers().find(t => t.receiver.track === track)?.mid
+      if (mid != null) state.mids[feed] = mid
+      const stream = stats.find(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.mid === state.mids[feed])
+      return {feed, visible: !!video, frames: stream?.framesDecoded ?? 0, height: stream?.frameHeight ?? 0,
+        width: stream?.frameWidth ?? 0, dropped: stream?.framesDropped ?? 0, bytes: stream?.bytesReceived ?? 0,
+        lost: stream?.packetsLost ?? 0, freezeMs: Math.round((stream?.totalFreezesDuration ?? 0) * 1000),
+        rendered: render?.frames ?? 0, gaps: render?.gaps ?? 0, longest: Math.round(render?.longest ?? 0)}
+    })
+    const outgoing = stats.filter(r => r.type === 'outbound-rtp' && r.kind === 'video').map(r => ({
+      height: r.frameHeight, fps: r.framesPerSecond, encoded: r.framesEncoded, reason: r.qualityLimitationReason,
+      encodeMs: Math.round(r.totalEncodeTime * 1000), bytes: r.bytesSent,
+      inputFps: stats.find(s => s.id === r.mediaSourceId)?.framesPerSecond,
+    }))
+    return {plan, inbound, outgoing, state: pc.connectionState, hidden: document.hidden,
+      available: pair?.availableOutgoingBitrate, rttMs: Math.round((pair?.currentRoundTripTime ?? 0) * 1000),
+      audioBytes: signals.reduce((sum, r) => sum + r.bytesReceived, 0), audioTracks: signals.length}
+  }, presenter)
+}
+
+type Sample = Awaited<ReturnType<typeof observe>>
+type Row = {ms: number; sender: Sample; viewer: Sample}
+const percentile = (values: number[], fraction: number) =>
+  values.sort((a, b) => a - b)[Math.floor((values.length - 1) * fraction)] ?? 0
+
+function summarize(rows: Row[], feed: Feed) {
+  const values = rows.map(row => {
+    const source = feed === 'viewerCamera' ? row.viewer : row.sender
+    const sink = feed === 'viewerCamera' ? row.sender : row.viewer
+    return {...sink.inbound.find(item => item.feed === feed)!, ms: row.ms,
+      planned: feed === 'share' ? source.plan.share : source.plan.camera, connected: source.state === 'connected'}
+  })
+  const rates: number[] = []
+  let missing = 0, paused = 0, stalled = 0, longest = 0, run = 0, frames = 0, bytes = 0, gaps = 0
+  let changes = 0, missingEvents = 0, stallEvents = 0, rendered = 0, freezeMs = 0, dropped = 0, lost = 0
+  const heights: Record<number, number> = {}
+  for (let i = 1; i < values.length; i++) {
+    const previous = values[i - 1], current = values[i]
+    const duration = current.ms - previous.ms
+    const count = Math.max(0, current.frames - previous.frames)
+    if (current.planned !== previous.planned) changes++
+    if (current.connected && !current.planned) paused += duration
+    if (!current.visible) {
+      missing += duration
+      if (previous.visible) missingEvents++
+    }
+    if (current.visible && previous.visible) {
+      frames += count
+      bytes += Math.max(0, current.bytes - previous.bytes)
+      gaps += Math.max(0, current.gaps - previous.gaps)
+      rendered += Math.max(0, current.rendered - previous.rendered)
+      freezeMs += Math.max(0, current.freezeMs - previous.freezeMs)
+      dropped += Math.max(0, current.dropped - previous.dropped)
+      lost += Math.max(0, current.lost - previous.lost)
+      rates.push(count * 1000 / duration)
+      heights[current.height] = (heights[current.height] ?? 0) + 1
+    }
+    if (current.planned && current.visible && !count) {
+      if (!run) stallEvents++
+      run += duration
+      stalled += duration
+      longest = Math.max(longest, run)
+    } else run = 0
+  }
+  const elapsed = values.at(-1)!.ms - values[0].ms
+  return {feed, frames, meanFps: +(frames * 1000 / elapsed).toFixed(2), p05Fps: +percentile(rates, .05).toFixed(2),
+    Mbps: +(bytes * 8 / elapsed / 1000).toFixed(2), heights, changes, pausedMs: paused, missingMs: missing,
+    missingEvents, stalledMs: stalled, stallEvents, longestStallMs: longest, renderGaps: gaps,
+    longestRenderGapMs: Math.max(...values.map(v => v.longest)), rendered, dropped, lost, freezeMs}
+}
+
+export async function measureCall(sender: Page, viewer: Page, seconds: number, info: TestInfo) {
+  for (const page of [sender, viewer]) {
+    await page.waitForFunction(() => (window as unknown as Probe).peers.at(-1)?.connectionState === 'connected')
+  }
+  const read = async () => {
+    const [host, guest] = await Promise.all([observe(sender, true), observe(viewer, false)])
+    return {sender: host, viewer: guest}
+  }
+  await expect.poll(async () => {
+    const {sender, viewer} = await read()
+    return sender.audioBytes > 0 && viewer.audioBytes > 0 &&
+      [...sender.inbound, ...viewer.inbound].every(item => item.frames > 0) &&
+      viewer.inbound[0].height === 1080 && viewer.inbound[0].width === 1920
+  }, {timeout: 45000, message: 'Both cameras, both audio directions and a decoded 1920×1080 stream'}).toBe(true)
+  const rows: Row[] = []
+  const start = performance.now()
+  const path = info.outputPath('samples.jsonl')
+  await writeFile(path, '')
+  try {
+    do {
+      const row = {ms: Math.round(performance.now() - start), ...await read()}
+      rows.push(row)
+      await appendFile(path, JSON.stringify(row) + '\n')
+      if (row.ms >= seconds * 1000) break
+      await new Promise(resolve => setTimeout(resolve, Math.max(1, rows.length * 1000 - row.ms)))
+    } while (true)
+  } finally {
+    if (rows.length >= 2) {
+      const results = streams.map(feed => summarize(rows, feed))
+      const report = {seconds: rows.at(-1)!.ms / 1000, samples: rows.length, results,
+        hiddenSamples: rows.filter(r => r.sender.hidden || r.viewer.hidden).length,
+        disconnectedSamples: rows.filter(r => r.sender.state !== 'connected' || r.viewer.state !== 'connected').length,
+        cpuLimitedSamples: rows.filter(r => [...r.sender.outgoing, ...r.viewer.outgoing].some(v => v.reason === 'cpu')).length,
+        bandwidthLimitedSamples: rows.filter(r => [...r.sender.outgoing, ...r.viewer.outgoing].some(v => v.reason === 'bandwidth')).length,
+        rttP95Ms: percentile(rows.map(r => r.sender.rttMs), .95)}
+      const json = JSON.stringify(report, null, 2)
+      console.log(json)
+      await writeFile(join(info.outputDir, 'summary.json'), json)
+      if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, '### Call performance\n\n```json\n' + json + '\n```\n')
+    }
+  }
+  expect(rows.at(-1)!.ms).toBeGreaterThanOrEqual(seconds * 1000)
+  for (const feed of streams) {
+    const result = summarize(rows, feed)
+    expect(result.frames, feed).toBeGreaterThan(0)
+    expect(result.longestStallMs, feed).toBeLessThan(10000)
+    expect(result.missingMs, feed).toBeLessThan(10000)
+  }
+  for (const side of ['sender', 'viewer'] as const) {
+    expect(rows.at(-1)![side].audioBytes).toBeGreaterThan(rows[0][side].audioBytes)
+  }
+}
