@@ -3,7 +3,7 @@ name: Call performance and recovery
 on:
   workflow_dispatch:
   push:
-    branches: [call-performance, call-recovery-checks]
+    branches: [call-performance, call-recovery-checks, call-freeze-checks, call-freeze-soak]
 
 permissions:
   contents: read
@@ -32,7 +32,7 @@ jobs:
       - name: Measure two muted Electron clients with a moving 1080p30 share and both cameras
         if: always()
         env:
-          ROOMTONE_PERFORMANCE_SECONDS: ${{ github.ref_name == 'call-recovery-checks' && '120' || '7200' }}
+          ROOMTONE_PERFORMANCE_SECONDS: ${{ endsWith(github.ref_name, '-checks') && '120' || '7200' }}
           ROOMTONE_TEST: '1'
         run: npm run e2e -- tests/bandwidth.spec.ts -g "sustained 1080p30" --reporter=list,github
       - name: Report decoded frames and camera pauses
@@ -44,6 +44,11 @@ jobs:
             const result=JSON.parse(readFileSync(file,'utf8'));
             for(const feed of result.results) console.log('::notice::'+feed.feed+' '+feed.meanFps+' fps, missing '+feed.missingMs+' ms, freeze '+feed.freezeMs+' ms, longest decode stall '+feed.longestStallMs+' ms, rendered '+feed.rendered+' frames, longest render gap '+feed.longestRenderGapMs+' ms');
             console.log('::notice::'+result.samples+' samples, CPU limited '+result.cpuLimitedSamples+', bandwidth limited '+result.bandwidthLimitedSamples+', disconnected '+result.disconnectedSamples+', hidden '+result.hiddenSamples);
+            const share=result.results[0];
+            console.log('::notice::'+result.seconds+' seconds, '+share.codec+' '+share.encoder+', captured '+share.captured+', encoded '+share.encoded+', sent '+share.sent+', received '+share.received+', decoded '+share.frames+', lost '+share.lost+', dropped '+share.dropped);
+            console.log('::notice::'+share.freezeCount+' freezes, '+share.interruptions+' presentation gaps over 180 ms, '+share.renderGaps+' over 500 ms, longest confirmed '+share.longestConfirmedGapMs+' ms, p05 '+share.p05Fps+' fps, '+JSON.stringify(share.heights));
+            console.log('::notice::Mean encode '+share.meanEncodeMs+' ms, send '+share.averageSendMs+' ms, buffer '+share.bufferMs+' ms, decode '+share.meanDecodeMs+' ms, paired A/V timestamp p95 '+share.offsetP95Ms+' ms ('+share.offsetSamples+' samples)');
+            console.log('::notice::Worst share intervals '+JSON.stringify(share.worst));
           }"
       - if: always()
         uses: actions/upload-artifact@v4

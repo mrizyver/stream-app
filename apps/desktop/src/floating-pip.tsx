@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
 import {PictureInPicture2} from 'lucide-react'
 import {PipButtons, usePipDrag} from './pip-controls'
-import {resizePip} from './pip-position'
+import {floatingPanelHeight, resizePip} from './pip-position'
 import {PlaybackPulse} from './share-controls'
 import {DeviceButton, IconButton} from './controls'
 import type {PipMedia, PipSnapshot} from './contracts'
@@ -40,9 +40,9 @@ function sendFrames(track: MediaStreamTrack, send: (frame: string) => Promise<vo
   }
 }
 
-export type PipControls = {media: PipMedia; setMedia: (kind: 'camera' | 'mic', enabled: boolean) => void}
+type PipControls = {media: PipMedia; setMedia: (kind: 'camera' | 'mic', enabled: boolean) => void}
 
-export function PipDevices({media, setMedia}: PipControls) {
+function PipDevices({media, setMedia}: PipControls) {
   return <>
     <DeviceButton kind="camera" active={media.camera} disabled={media.busy} setMedia={setMedia}/>
     <DeviceButton kind="mic" active={media.mic} disabled={media.busy} setMedia={setMedia}/>
@@ -100,11 +100,13 @@ export function FloatingPip() {
   useEffect(() => window.pip.onSnapshot(setSnapshot), [])
   const position = () => ({left: window.screenX, top: window.screenY, width: window.innerWidth})
   const drag = usePipDrag(position, window.pip.arrange)
-  return <div className="floating-pip" {...drag}>
-    {snapshot?.frame ? <img src={snapshot.frame} alt=""/> :
-      <b aria-hidden="true">{Array.from(snapshot?.name || '')[0]?.toUpperCase()}</b>}
-    <span data-pip-speaker>{snapshot?.name}</span>
-    {snapshot?.notice && <PlaybackPulse key={snapshot.notice}/>}
+  return <div className="floating-pip" style={{gridTemplateRows: 'minmax(0, 1fr) ' + floatingPanelHeight + 'px'}} {...drag}>
+    <div className="pip-video">
+      {snapshot?.frame ? <img src={snapshot.frame} alt=""/> :
+        <b aria-hidden="true">{Array.from(snapshot?.name || '')[0]?.toUpperCase()}</b>}
+      <span data-pip-speaker>{snapshot?.name}</span>
+      {snapshot?.notice && <PlaybackPulse key={snapshot.notice}/>}
+    </div>
     {snapshot?.media && <div className="pip-actions">
       <PipDevices media={snapshot.media} setMedia={window.pip.setMedia}/>
     </div>}

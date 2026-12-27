@@ -1,13 +1,21 @@
 .floating-pip {
   position: relative;
   display: grid;
-  place-items: center;
   height: 100vh;
-  background: #191f29;
+  padding: 4px 4px 0;
+  background: var(--line);
   color: #eef1f5;
   user-select: none;
   cursor: grab;
   touch-action: none;
+}
+.pip-video {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 9px;
+  background: #191f29;
 }
 .floating-pip img {
   position: absolute;
@@ -30,7 +38,7 @@
   position: absolute;
   bottom: 8px;
   left: 8px;
-  max-width: calc(50% - 48px);
+  max-width: calc(100% - 16px);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -41,16 +49,13 @@
 }
 .floating-pip .playback-pulse { border-radius: 0 }
 .pip-actions {
-  position: absolute;
-  z-index: 4;
   display: flex;
-  gap: 4px;
-  bottom: 8px;
-  left: 50%;
-  transform: translateX(-50%);
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
-.pip-actions, .pip-close, .speaker-resize { opacity: 0; pointer-events: none }
-:is(.floating-pip, .speaker-pip):is(:hover, :focus-visible, :has(:focus-visible)) > :is(.pip-actions, .pip-close, .speaker-resize) {
+.pip-close, .speaker-resize { opacity: 0; pointer-events: none }
+:is(.floating-pip, .speaker-pip):is(:hover, :focus-visible, :has(:focus-visible)) > :is(.pip-close, .speaker-resize) {
   opacity: 1;
   pointer-events: auto;
 }
@@ -62,21 +67,20 @@
   right: 8px;
 }
 .floating-pip .speaker-resize { position: absolute; z-index: 4; left: 8px; top: 8px; cursor: nwse-resize }
-.pip-actions button, .pip-close, .floating-pip .speaker-resize {
+.pip-close, .floating-pip .speaker-resize {
   width: 30px;
   height: 30px;
   background: #101318e6;
 }
+.pip-actions button { width: 36px; height: 36px; border-radius: 50% }
 .pip-actions button[aria-pressed=false] { color: #ffaba2; background: #372526f5; border-color: #5e3d40 }
 .pip-actions button[aria-pressed=true] { color: #f5f8ff; background: #26303bf5; border-color: #526179 }
 .pip-actions button:hover { background: #343c48 }
 .pip-actions button::after { right: 50%; transform: translateX(50%); top: auto; bottom: calc(100% + 6px) }
-.speaker-pip .pip-actions { bottom: 5px }
 .speaker-pip .pip-close { width: 28px; height: 28px; top: 5px; right: 5px }
-.speaker-pip .pip-actions button { width: 28px; height: 28px }
-.pip-actions button svg, .pip-close svg, .speaker-resize svg { width: 16px; height: 16px }
+.pip-close svg, .speaker-resize svg { width: 16px; height: 16px }
 .pip-close:hover, .floating-pip .speaker-resize:hover { background: #343c48 }
 .speaker-resize::after { left: 0; right: auto }
 @media (hover: none) {
-  .pip-actions, .pip-close, .speaker-resize { opacity: 1; pointer-events: auto }
+  .pip-close, .speaker-resize { opacity: 1; pointer-events: auto }
 }

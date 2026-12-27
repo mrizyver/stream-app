@@ -16,6 +16,7 @@ type TestWindow = Window & {
   probe: () => {label: string; playing: boolean; tones: number[]; rms: number}[]
   measureMovie: () => {flashes: number[]; pulses: number[]; stop: () => void}
   peers: RTCPeerConnection[]
+  trackStreams: Map<string, string>
   signals: WebSocket[]
   remoteId?: string
   receivers: Record<string, RTCRtpReceiver>
@@ -58,6 +59,7 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
       state.movieMotion = sustained || !!state.relayCandidate
       if (sustained) Object.assign(window, {movieOnly: true})
       state.peers = []
+      state.trackStreams = new Map()
       state.signals = []
       const Socket = window.WebSocket
       window.WebSocket = class extends Socket {
@@ -76,6 +78,9 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
         constructor(config?: RTCConfiguration) {
           super(config)
           state.peers.push(this)
+          this.addEventListener('track', event => {
+            if (event.streams.length) state.trackStreams.set(event.track.id, event.streams[0].id)
+          })
         }
         async addIceCandidate(candidate?: RTCIceCandidateInit | null) {
           if (!state.relayCandidate || !candidate?.candidate) return super.addIceCandidate(candidate)

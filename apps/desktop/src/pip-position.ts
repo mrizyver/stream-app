@@ -1,5 +1,6 @@
 export type PipBox = {left: number; top: number; width: number}
 export const pipRatio = 16 / 9
+export const floatingPanelHeight = 52
 const minWidth = 192
 const maxWidth = 480
 
@@ -10,13 +11,14 @@ export function validPipBox(value: unknown): value is PipBox {
     Math.abs(left) < 1_000_000 && Math.abs(top) < 1_000_000 && width >= minWidth && width <= maxWidth
 }
 
-export function fitPip(box: PipBox, area: {x: number; y: number; width: number; height: number}, margin: number) {
+export function fitPip(box: PipBox, area: {x: number; y: number; width: number; height: number}, margin: number,
+                       panelHeight = 0) {
   const width = Math.min(maxWidth, Math.max(minWidth, box.width),
-    area.width - 2 * margin, (area.height - 2 * margin) * pipRatio)
+    area.width - 2 * margin, (area.height - 2 * margin - panelHeight) * pipRatio)
   return {
     width,
     left: Math.max(area.x + margin, Math.min(box.left, area.x + area.width - width - margin)),
-    top: Math.max(area.y + margin, Math.min(box.top, area.y + area.height - width / pipRatio - margin)),
+    top: Math.max(area.y + margin, Math.min(box.top, area.y + area.height - width / pipRatio - panelHeight - margin)),
   }
 }
 

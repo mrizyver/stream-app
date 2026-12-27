@@ -73,6 +73,19 @@ beforeEach(() => {
   controller = floatingPip(main as unknown as Electron.BrowserWindow, '/app', page)
 })
 
+it('waits for a real window transition before floating a background test share', () => {
+  main.focused = false
+  const background = floatingPip(main as unknown as Electron.BrowserWindow, '/app', page, true)
+  background.setEnabled(true)
+  expect(windows).toHaveLength(0)
+  main.emit('blur')
+  expect(windows).toHaveLength(1)
+  windows[0].emit('ready-to-show')
+  expect(windows[0].showInactive).toHaveBeenCalledOnce()
+  main.emit('focus')
+  expect(windows[0].destroyed).toBe(true)
+})
+
 it('opens a single muted, non-focusing panel and destroys it on focus', () => {
   controller.setEnabled(true)
   expect(windows).toHaveLength(0)
@@ -85,7 +98,7 @@ it('opens a single muted, non-focusing panel and destroys it on focus', () => {
   expect(windows).toHaveLength(1)
   const [window] = windows
   expect(window.options).toMatchObject({
-    width: 320, height: 180, show: false, focusable: false, skipTaskbar: true,
+    width: 320, height: 232, show: false, focusable: false, skipTaskbar: true,
     webPreferences: {preload: join('/app', 'pip-preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false},
   })
   expect(window.webContents.mainFrame.url).toBe(page + '?pip=1')
@@ -111,10 +124,10 @@ it('clamps the floating preview to the work area and restores its size and locat
   pip.arrange({left: 0, top: 0, width: Infinity})
   expect(window.setBounds).not.toHaveBeenCalled()
   pip.arrange({left: -100, top: 1200, width: 400})
-  const bounds = {x: 20, y: 555, width: 400, height: 225}
+  const bounds = {x: 20, y: 503, width: 400, height: 277}
   expect(window.setBounds).toHaveBeenCalledWith(bounds)
   main.emit('focus')
-  expect(JSON.parse(savedPosition)).toEqual({left: 20, top: 555, width: 400})
+  expect(JSON.parse(savedPosition)).toEqual({left: 20, top: 503, width: 400})
   main.emit('blur')
   expect(windows[1].options).toMatchObject(bounds)
   ipc.emit('pip-arrange', window.sender, {left: 100, top: 100, width: 240})

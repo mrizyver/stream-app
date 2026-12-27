@@ -1,7 +1,7 @@
 import {app, BrowserWindow, ipcMain, screen} from 'electron'
 import {join} from 'node:path'
 import {readFileSync, writeFileSync} from 'node:fs'
-import {fitPip, pipRatio, validPipBox, type PipBox} from '../src/pip-position'
+import {fitPip, floatingPanelHeight, pipRatio, validPipBox, type PipBox} from '../src/pip-position'
 import type {PipEvent, PipSnapshot} from '../src/contracts'
 
 const width = 320
@@ -69,11 +69,11 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string, bac
 
   function bounds(box: PipBox) {
     const target = {x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width),
-      height: Math.round(box.width / pipRatio)}
+      height: Math.round(box.width / pipRatio) + floatingPanelHeight}
     const {workArea} = screen.getDisplayMatching(target)
-    const fitted = fitPip(box, workArea, margin)
+    const fitted = fitPip(box, workArea, margin, floatingPanelHeight)
     return {x: Math.round(fitted.left), y: Math.round(fitted.top), width: Math.round(fitted.width),
-      height: Math.round(fitted.width / pipRatio)}
+      height: Math.round(fitted.width / pipRatio) + floatingPanelHeight}
   }
 
   function show() {
@@ -81,7 +81,7 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string, bac
     const {workArea} = screen.getDisplayMatching(main.getBounds())
     const window = new BrowserWindow({
       ...bounds(position ?? {left: workArea.x + workArea.width - width,
-        top: workArea.y + workArea.height - width / pipRatio, width}),
+        top: workArea.y + workArea.height - width / pipRatio - floatingPanelHeight, width}),
       show: false, frame: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
       resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       backgroundColor: '#111418', title: 'Roomtone preview',

@@ -104,8 +104,8 @@ aside .row h3 { margin-right: auto }
 .room-info, .controls, .panel-actions { display: flex; align-items: center; gap: 8px }
 .room-info { color: #b7c1ce; gap: 12px }
 .panel-actions { justify-content: flex-end; gap: 5px }
-.call-bar button { border-radius: 50%; width: 40px; height: 40px }
-.call-bar button::after { top: auto; bottom: calc(100% + 8px) }
+.call-bar button, .fullscreen-devices button { border-radius: 50%; width: 40px; height: 40px }
+.call-bar button::after, .fullscreen-devices button::after { top: auto; bottom: calc(100% + 8px) }
 .audio-activity {
   --level: 0;
   position: absolute;

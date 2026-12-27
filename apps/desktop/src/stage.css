@@ -204,6 +204,24 @@
 .stage[data-layout="fullscreen"] > figure > figcaption { opacity: 0; transition: opacity .16s }
 .stage[data-layout="fullscreen"] > figure:is(:hover, :focus-within) > figcaption { opacity: 1 }
 .stage[data-layout="fullscreen"] .playback-hint { max-width: calc(100% - 168px) }
+.fullscreen-devices {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 32px;
+  background: #101318e6;
+  transition: opacity .16s;
+}
+@media (hover: hover) {
+  .fullscreen-devices[data-active="false"]:not(:hover, :has(:focus-visible, :popover-open)) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
 .speaker-pip .tile-audio, .speaker-pip .audio-menu { pointer-events: auto }
 @container (height < 160px) {
   .stage figcaption { bottom: 6px; left: 6px; max-width: calc(100% - 12px); padding: 2px 6px; font-size: 12px }

@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react'
+import {useEffect, useRef, useState, type ReactNode} from 'react'
 import type {RemoteVideoTrack} from 'livekit-client'
 import {level} from './playback'
 import {Maximize, Minimize, MicOff, MonitorUp} from 'lucide-react'
@@ -6,7 +6,6 @@ import {IconButton} from './controls'
 import {TileAudio} from './audio-controls'
 import type {Device} from './contracts'
 import {SpeakerPip} from './speaker-pip'
-import {PipDevices, type PipControls} from './floating-pip'
 import {initialSpeaker, selectSpeaker, speakerInterval} from './speaker'
 import {PlaybackPulse, usePlaybackControl, type PlaybackShortcut} from './share-controls'
 import type {Call} from './session'
@@ -47,23 +46,38 @@ function PersonTile({call, outputs, person, speaking, focused}: {
   </figure>
 }
 
-function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking, toggleFullscreen, shortcut, select, media, setMedia}: PipControls & {
+function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking, toggleFullscreen, shortcut, select, deviceControls}: {
   call: Call; outputs: Device[]; share: Share; focused: boolean; fullscreen: boolean; speaker?: Person; speaking: boolean
   toggleFullscreen: (id: string, tile: HTMLElement) => Promise<void>
-  shortcut: PlaybackShortcut; select: () => void
+  shortcut: PlaybackShortcut; select: () => void; deviceControls: ReactNode
 }) {
   const {allowed, overlay, button} = usePlaybackControl(call, share.owner, share.sourceId, shortcut)
   const [hideSpeaker, setHideSpeaker] = useState(false)
-  useEffect(() => { if (!fullscreen) setHideSpeaker(false) }, [fullscreen])
+  const [controlsVisible, setControlsVisible] = useState(false)
+  const idle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  function showControls() {
+    setControlsVisible(true)
+    clearTimeout(idle.current)
+    idle.current = setTimeout(() => setControlsVisible(false), 3000)
+  }
+  useEffect(() => {
+    if (!fullscreen) {
+      setHideSpeaker(false)
+      setControlsVisible(false)
+    }
+    return () => clearTimeout(idle.current)
+  }, [fullscreen])
   return <figure data-kind="share" data-focus={focused} aria-label={share.name + ' · ' + share.label}
     data-playback-target={shortcut === 'toggle' && allowed}
     tabIndex={0} aria-keyshortcuts={allowed ? 'Space' : undefined}
     aria-description={allowed ? 'Press Space to play or pause' : undefined}
+    onPointerEnter={fullscreen ? showControls : undefined}
+    onPointerMove={fullscreen ? showControls : undefined}
     onFocus={event => {
       if (event.target === event.currentTarget || event.target.matches('[data-playback-button]')) select()
     }}
     onPointerDown={event => {
-      if (event.button === 0 && !(event.target as Element).closest('button, .speaker-pip')) {
+      if (event.button === 0 && !(event.target as Element).closest('button, .speaker-pip, .fullscreen-devices')) {
         event.currentTarget.focus({preventScroll: true})
       }
     }}>
@@ -76,8 +90,9 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
     {fullscreen && speaker && !hideSpeaker && <SpeakerPip name={speaker.name} preferences={call.preferences}
       close={() => setHideSpeaker(true)}>
       <PersonTile call={call} outputs={outputs} person={{...speaker, notice: call.playbackNotice?.id}} speaking={speaking}/>
-      <div className="pip-actions"><PipDevices media={media} setMedia={setMedia}/></div>
     </SpeakerPip>}
+    {fullscreen && <div className="controls fullscreen-devices" role="group" aria-label="Camera and microphone"
+      data-active={controlsVisible}>{deviceControls}</div>}
     {overlay}
   </figure>
 }
@@ -105,10 +120,10 @@ export function useSpeakers(call: Call) {
   return {active, last}
 }
 
-export function Stage({call, outputs, layout, speakers, media, setMedia}: PipControls & {
+export function Stage({call, outputs, layout, speakers, fullId, setFullId, deviceControls}: {
   call: Call; outputs: Device[]; layout: Layout; speakers: ReturnType<typeof useSpeakers>
+  fullId: string; setFullId: (id: string) => void; deviceControls: ReactNode
 }) {
-  const [fullId, setFullId] = useState('')
   const [selected, setSelected] = useState('')
   const {active, last} = speakers
   const local = call.identity
@@ -151,7 +166,7 @@ export function Stage({call, outputs, layout, speakers, media, setMedia}: PipCon
     }
     document.addEventListener('fullscreenchange', changed)
     return () => document.removeEventListener('fullscreenchange', changed)
-  }, [])
+  }, [setFullId])
   async function toggleFullscreen(id: string, tile: HTMLElement) {
     try {
       if (document.fullscreenElement === tile) {
@@ -170,7 +185,7 @@ export function Stage({call, outputs, layout, speakers, media, setMedia}: PipCon
 
   return <div className="stage" data-layout={mode}
     style={{'--columns': columns, '--rows': rows, '--tiles': count} as React.CSSProperties}>
-    {shares.map(share => <ShareTile key={share.id} share={share} call={call} outputs={outputs} media={media} setMedia={setMedia}
+    {shares.map(share => <ShareTile key={share.id} share={share} call={call} outputs={outputs} deviceControls={deviceControls}
       shortcut={share.id === shortcut ? 'toggle' :
         !shortcut && share === incoming[0] ? 'select' : undefined}
       select={() => setSelected(share.id)}

@@ -4,9 +4,11 @@ import {join} from 'node:path'
 
 const streams = ['share', 'presenterCamera', 'viewerCamera'] as const
 type Feed = typeof streams[number]
-type Rendering = {element: HTMLVideoElement; last: number; frames: number; gaps: number; longest: number}
+type Rendering = {element: HTMLVideoElement; last: number; frames: number; gaps: number; longest: number;
+  interruptions: number; interruptedMs: number; skipped: number; presented: number; verifiedGap: number}
 type Probe = {
   peers: RTCPeerConnection[]
+  trackStreams: Map<string, string>
   rendering: Record<string, Rendering>
   mids: Record<string, string>
   testBandwidthState(name: string): {camera: number; share: number; fps: number}
@@ -32,15 +34,23 @@ async function observe(page: Page, presenter: boolean) {
       const video = document.querySelector<HTMLVideoElement>(selector)
       let render = state.rendering[feed]
       if (video && render?.element !== video) {
-        render = state.rendering[feed] = {element: video, last: 0, frames: 0, gaps: 0, longest: 0}
-        const frame = (now: number) => {
+        render = state.rendering[feed] = {element: video, last: 0, frames: 0, gaps: 0, longest: 0,
+          interruptions: 0, interruptedMs: 0, skipped: 0, presented: 0, verifiedGap: 0}
+        const frame = (_now: number, metadata: VideoFrameCallbackMetadata) => {
           if (!video.isConnected) return
-          const gap = now - render.last
-          if (render.last && gap >= 500) {
-            render.gaps++
+          const gap = metadata.presentationTime - render.last
+          if (render.last) {
+            if (gap >= 500) render.gaps++
+            if (gap >= 180) {
+              render.interruptions++
+              render.interruptedMs += gap
+            }
             render.longest = Math.max(render.longest, gap)
+            if (metadata.presentedFrames === render.presented + 1) render.verifiedGap = Math.max(render.verifiedGap, gap)
+            render.skipped += Math.max(0, metadata.presentedFrames - render.presented - 1)
           }
-          render.last = now
+          render.last = metadata.presentationTime
+          render.presented = metadata.presentedFrames
           render.frames++
           video.requestVideoFrameCallback(frame)
         }
@@ -50,18 +60,34 @@ async function observe(page: Page, presenter: boolean) {
       const mid = pc.getTransceivers().find(t => t.receiver.track === track)?.mid
       if (mid != null) state.mids[feed] = mid
       const stream = stats.find(r => r.type === 'inbound-rtp' && r.kind === 'video' && r.mid === state.mids[feed])
+      const receiver = pc.getTransceivers().find(t => t.mid === state.mids[feed])?.receiver
+      const group = track && state.trackStreams.get(track.id)
+      const audio = group && signals.find(r => state.trackStreams.get(r.trackIdentifier) === group)
       return {feed, visible: !!video, frames: stream?.framesDecoded ?? 0, height: stream?.frameHeight ?? 0,
         width: stream?.frameWidth ?? 0, dropped: stream?.framesDropped ?? 0, bytes: stream?.bytesReceived ?? 0,
         lost: stream?.packetsLost ?? 0, freezeMs: Math.round((stream?.totalFreezesDuration ?? 0) * 1000),
-        rendered: render?.frames ?? 0, gaps: render?.gaps ?? 0, longest: Math.round(render?.longest ?? 0)}
+        rendered: render?.frames ?? 0, gaps: render?.gaps ?? 0, longest: Math.round(render?.longest ?? 0),
+        interruptions: render?.interruptions ?? 0, interruptedMs: Math.round(render?.interruptedMs ?? 0),
+        skipped: render?.skipped ?? 0, received: stream?.framesReceived ?? 0, freezes: stream?.freezeCount ?? 0,
+        jitterMs: Math.round((stream?.jitter ?? 0) * 1000), bufferMs: Math.round((stream?.jitterBufferDelay ?? 0) * 1000),
+        emitted: stream?.jitterBufferEmittedCount ?? 0, decodeMs: Math.round((stream?.totalDecodeTime ?? 0) * 1000),
+        targetMs: Math.round((stream?.jitterBufferTargetDelay ?? 0) * 1000), nack: stream?.nackCount ?? 0,
+        pli: stream?.pliCount ?? 0, codec: stats.find(item => item.id === stream?.codecId)?.mimeType,
+        requestedMs: receiver?.jitterBufferTarget, verifiedGap: Math.round(render?.verifiedGap ?? 0),
+        offsetMs: audio?.estimatedPlayoutTimestamp && stream?.estimatedPlayoutTimestamp
+          ? Math.round(stream.estimatedPlayoutTimestamp - audio.estimatedPlayoutTimestamp) : undefined}
     })
     const outgoing = stats.filter(r => r.type === 'outbound-rtp' && r.kind === 'video').map(r => ({
-      height: r.frameHeight, fps: r.framesPerSecond, encoded: r.framesEncoded, reason: r.qualityLimitationReason,
+      mid: r.mid, height: r.frameHeight, fps: r.framesPerSecond, encoded: r.framesEncoded, reason: r.qualityLimitationReason,
+      captured: stats.find(s => s.id === r.mediaSourceId)?.frames, sent: r.framesSent,
+      keyFrames: r.keyFramesEncoded, target: r.targetBitrate, sendDelay: Math.round(r.totalPacketSendDelay * 1000),
+      packets: r.packetsSent, qp: r.qpSum,
+      encoder: r.encoderImplementation, efficient: r.powerEfficientEncoder,
       encodeMs: Math.round(r.totalEncodeTime * 1000), bytes: r.bytesSent,
       inputFps: stats.find(s => s.id === r.mediaSourceId)?.framesPerSecond,
     }))
     return {plan, inbound, outgoing, state: pc.connectionState, hidden: document.hidden,
-      available: pair?.availableOutgoingBitrate, rttMs: Math.round((pair?.currentRoundTripTime ?? 0) * 1000),
+      mids: state.mids, available: pair?.availableOutgoingBitrate, rttMs: Math.round((pair?.currentRoundTripTime ?? 0) * 1000),
       audioBytes: signals.reduce((sum, r) => sum + r.bytesReceived, 0), audioTracks: signals.length}
   }, presenter)
 }
@@ -111,10 +137,39 @@ function summarize(rows: Row[], feed: Feed) {
     } else run = 0
   }
   const elapsed = values.at(-1)!.ms - values[0].ms
+  const first = values[0], last = values.at(-1)!
+  const outbound = rows.map(row => {
+    const source = feed === 'viewerCamera' ? row.viewer : row.sender
+    const sink = feed === 'viewerCamera' ? row.sender : row.viewer
+    return source.outgoing.find(item => item.mid === sink.mids[feed])
+  })
+  const start = outbound[0], end = outbound.at(-1)
+  const encoded = (end?.encoded ?? 0) - (start?.encoded ?? 0)
+  const captured = (end?.captured ?? 0) - (start?.captured ?? 0)
+  const sent = (end?.sent ?? 0) - (start?.sent ?? 0)
+  const offsets = values.flatMap(item => item.offsetMs === undefined ? [] : [Math.abs(item.offsetMs)])
+  const worst = values.slice(1).map((current, i) => ({
+    second: Math.round(current.ms / 1000), freezeMs: current.freezeMs - values[i].freezeMs,
+    encoded: (outbound[i + 1]?.encoded ?? 0) - (outbound[i]?.encoded ?? 0),
+    decoded: current.frames - values[i].frames,
+    captured: (outbound[i + 1]?.captured ?? 0) - (outbound[i]?.captured ?? 0),
+  })).sort((a, b) => b.freezeMs - a.freezeMs).slice(0, 3)
   return {feed, frames, meanFps: +(frames * 1000 / elapsed).toFixed(2), p05Fps: +percentile(rates, .05).toFixed(2),
     Mbps: +(bytes * 8 / elapsed / 1000).toFixed(2), heights, changes, pausedMs: paused, missingMs: missing,
     missingEvents, stalledMs: stalled, stallEvents, longestStallMs: longest, renderGaps: gaps,
-    longestRenderGapMs: Math.max(...values.map(v => v.longest)), rendered, dropped, lost, freezeMs}
+    longestRenderGapMs: Math.max(...values.map(v => v.longest)), rendered, dropped, lost, freezeMs,
+    freezeCount: values.at(-1)!.freezes - values[0].freezes,
+    interruptions: values.at(-1)!.interruptions - values[0].interruptions,
+    interruptedMs: values.at(-1)!.interruptedMs - values[0].interruptedMs,
+    skipped: last.skipped - first.skipped, longestConfirmedGapMs: Math.max(...values.map(v => v.verifiedGap)),
+    codec: last.codec, encoder: end?.encoder, efficient: end?.efficient, captured, encoded, sent,
+    encodedFps: +(encoded * 1000 / elapsed).toFixed(2), received: last.received - first.received,
+    meanEncodeMs: +(((end?.encodeMs ?? 0) - (start?.encodeMs ?? 0)) / Math.max(1, encoded)).toFixed(2),
+    averageSendMs: +(((end?.sendDelay ?? 0) - (start?.sendDelay ?? 0)) /
+      Math.max(1, (end?.packets ?? 0) - (start?.packets ?? 0))).toFixed(2),
+    offsetSamples: offsets.length, offsetP95Ms: percentile(offsets, .95), worst,
+    bufferMs: Math.round((last.bufferMs - first.bufferMs) / Math.max(1, last.emitted - first.emitted)),
+    meanDecodeMs: +((last.decodeMs - first.decodeMs) / Math.max(1, frames)).toFixed(2)}
 }
 
 export async function measureCall(sender: Page, viewer: Page, seconds: number, info: TestInfo, phase?: string) {
@@ -124,6 +179,7 @@ export async function measureCall(sender: Page, viewer: Page, seconds: number, i
       const state = window as unknown as Probe
       for (const render of Object.values(state.rendering ?? {})) {
         render.longest = 0
+        render.verifiedGap = 0
         render.last = 0
       }
     })

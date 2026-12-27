@@ -20,7 +20,7 @@
 .stage .speaker-pip figcaption {
   bottom: 6px;
   left: 6px;
-  max-width: calc(50% - 44px);
+  max-width: calc(100% - 12px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

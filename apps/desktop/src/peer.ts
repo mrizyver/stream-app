@@ -330,7 +330,23 @@ export class Peer {
     }
     stream.addTrack(entry.track)
     // addTrack can reuse an empty device slot before its first negotiation.
-    const sender = this.connection.addTransceiver(entry.track, {streams: [stream]}).sender
+    const transceiver = this.connection.addTransceiver(entry.track, {streams: [stream]})
+    // At 1080p the software VP8 encoder can overrun a frame interval even
+    // when Chromium reports no CPU limitation. Prefer H.264 for the screen
+    // only, retaining the complete codec list for negotiation and fallback.
+    if (kind === 'share' && transceiver.setCodecPreferences) {
+      const codecs = RTCRtpSender.getCapabilities('video')?.codecs
+      if (codecs?.some(codec => codec.mimeType === 'video/H264')) {
+        const preferred = [...codecs].sort((a, b) =>
+          Number(b.mimeType === 'video/H264') - Number(a.mimeType === 'video/H264'))
+        try {
+          transceiver.setCodecPreferences(preferred)
+        } catch {
+          this.log('screen codec preference unavailable, using default negotiation')
+        }
+      }
+    }
+    const sender = transceiver.sender
     this.senders.set(entry, sender)
     return this.refresh()
   }

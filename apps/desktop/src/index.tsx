@@ -28,6 +28,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
   inviteButtons: React.ReactNode; hostButtons: React.ReactNode
 }) {
   const [settings, setSettings] = useState(false)
+  const [fullId, setFullId] = useState('')
   const [picker, setPicker] = useState(false)
   const closePicker = useCallback(() => setPicker(false), [])
   const [busy, setBusy] = useState(false)
@@ -80,9 +81,47 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
     await call.setVideoSettings({...call.videoSettings, ...changes})
   })
 
+  const deviceControls = <>
+    <div className="device-pair">
+      <DeviceButton kind="camera" active={media.camera} disabled={busy} setMedia={setMedia}/>
+      <IconButton className="device-arrow" icon={ChevronUp} label="Camera devices" tip="Cameras" popoverTarget="camera-devices"/>
+      <div popover="auto" className="device-menu" id="camera-devices">
+        <label>Camera
+          <select value={camera?.input?.slice(7) ?? cam.id} disabled={busy} onChange={event => changeDevice('camera', event.target.value)}>
+            {cameras.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+    <div className="device-pair">
+      <DeviceButton kind="mic" active={media.mic} available={!!mics.length} disabled={busy} setMedia={setMedia}
+        meter={mics[0]?.muted ? undefined : mics[0]?.audio?.meter}/>
+      <IconButton className="device-arrow" icon={ChevronUp} label="Audio devices" tip="Audio devices" popoverTarget="audio-devices"/>
+      <div popover="auto" className="device-menu" id="audio-devices">
+        <label>Microphone
+          <select value={mics[0]?.input?.slice(4) ?? mic.id} disabled={busy} onChange={event => changeDevice('mic', event.target.value)}>
+            {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+        {mics.map(item => <MicrophoneGain key={item.source.id} call={call} id={item.source.id}/>)}
+        <div className="output-choice">
+          <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
+            change={id => call.chooseOutput(id)}/></label>
+          <IconButton icon={call.speakersMuted ? VolumeX : soundIcon(1)}
+            tip={call.speakersMuted ? 'Sound on' : 'Sound off'}
+            label={call.speakersMuted ? 'Turn sound on' : 'Turn sound off'}
+            aria-pressed={!call.speakersMuted} onClick={() => call.toggleSpeakers()}/>
+        </div>
+        {desktop.testMode && mics.length > 0 && <IconButton icon={MicOff} label="Turn microphones off" tip="Mics off" disabled={busy}
+          onClick={() => mics.forEach(item => call.remove(item.source.id))}/>}
+      </div>
+    </div>
+  </>
+
   return <div className="workspace">
     <div className="call-content">
-      <Stage call={call} layout={layout} speakers={speakers} outputs={outputs} media={media} setMedia={setMedia}/>
+      <Stage call={call} layout={layout} speakers={speakers} outputs={outputs}
+        fullId={fullId} setFullId={setFullId} deviceControls={deviceControls}/>
       <aside hidden={!settings} aria-label="Call settings" id="call-panel">
         <div className="heading">
           <h2>Call settings</h2>
@@ -128,40 +167,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
         {inviteButtons}
       </div>
       <div className="controls" role="group" aria-label="Call controls">
-        <div className="device-pair">
-          <DeviceButton kind="camera" active={media.camera} disabled={busy} setMedia={setMedia}/>
-          <IconButton className="device-arrow" icon={ChevronUp} label="Camera devices" tip="Cameras" popoverTarget="camera-devices"/>
-          <div popover="auto" className="device-menu" id="camera-devices">
-            <label>Camera
-              <select value={camera?.input?.slice(7) ?? cam.id} disabled={busy} onChange={event => changeDevice('camera', event.target.value)}>
-                {cameras.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-          </div>
-        </div>
-        <div className="device-pair">
-          <DeviceButton kind="mic" active={media.mic} available={!!mics.length} disabled={busy} setMedia={setMedia}
-            meter={mics[0]?.muted ? undefined : mics[0]?.audio?.meter}/>
-          <IconButton className="device-arrow" icon={ChevronUp} label="Audio devices" tip="Audio devices" popoverTarget="audio-devices"/>
-          <div popover="auto" className="device-menu" id="audio-devices">
-            <label>Microphone
-              <select value={mics[0]?.input?.slice(4) ?? mic.id} disabled={busy} onChange={event => changeDevice('mic', event.target.value)}>
-                {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            {mics.map(item => <MicrophoneGain key={item.source.id} call={call} id={item.source.id}/>)}
-            <div className="output-choice">
-              <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
-                change={id => call.chooseOutput(id)}/></label>
-              <IconButton icon={call.speakersMuted ? VolumeX : soundIcon(1)}
-                tip={call.speakersMuted ? 'Sound on' : 'Sound off'}
-                label={call.speakersMuted ? 'Turn sound on' : 'Turn sound off'}
-                aria-pressed={!call.speakersMuted} onClick={() => call.toggleSpeakers()}/>
-            </div>
-            {desktop.testMode && mics.length > 0 && <IconButton icon={MicOff} label="Turn microphones off" tip="Mics off" disabled={busy}
-              onClick={() => mics.forEach(item => call.remove(item.source.id))}/>}
-          </div>
-        </div>
+        {!fullId && deviceControls}
         <IconButton icon={share ? Square : MonitorUp} label={share ? 'Stop sharing' : 'Share screen'}
           aria-pressed={!!share} disabled={busy} onClick={() => {
             if (share) call.remove(share.source.id)
