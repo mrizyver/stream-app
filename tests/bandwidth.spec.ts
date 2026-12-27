@@ -53,7 +53,7 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
       BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
     if (relay) await page.exposeFunction('relayCandidate', (candidate: string) =>
       relay.candidate(name === 'Alex' ? 1 : 0, candidate))
-    await page.evaluate(sustained => {
+    await page.evaluate(({sustained, useVP8}) => {
       const state = window as unknown as TestWindow
       state.fullResolutionMovie = true
       state.movieMotion = sustained || !!state.relayCandidate
@@ -73,6 +73,13 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
         }
       }
       state.receivers = {}
+      if (useVP8) {
+        const proto = RTCRtpTransceiver.prototype
+        const codecs = proto.setCodecPreferences
+        proto.setCodecPreferences = function(list) {
+          codecs.call(this, [...list].sort((a,b) => Number(b.mimeType === 'video/VP8') - Number(a.mimeType === 'video/VP8')))
+        }
+      }
       const Original = window.RTCPeerConnection
       window.RTCPeerConnection = class extends Original {
         constructor(config?: RTCConfiguration) {
@@ -88,7 +95,7 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
           if (address) await super.addIceCandidate({...candidate, candidate: address})
         }
       }
-    }, sustained)
+    }, {sustained, useVP8: process.env.ROOMTONE_VP8_TRIAL === '1'})
     await page.getByLabel('Your name').fill(name)
     await page.getByRole('button', {name: invite ? 'Join room' : 'Create a room', exact: true}).click()
     await page.waitForFunction(() => typeof (window as unknown as TestWindow).testBandwidth === 'function')
@@ -115,6 +122,13 @@ async function twoCameraCall(run: (sender: Page, viewer: Page) => Promise<void>,
       await expect(page.getByText('connected · 2 people')).toBeVisible()
       await page.getByRole('button', {name: 'Turn microphone on', exact: true}).click()
       await expect(page.getByRole('button', {name: 'Mute microphones', exact: true})).toBeVisible()
+    }
+    if (process.env.ROOMTONE_CAMERA_TRIAL === '1') {
+      for (const page of [sender, viewer]) {
+        await page.getByRole('button', {name: 'Call settings'}).click()
+        await page.getByLabel('Camera resolution').selectOption('480')
+        await page.getByRole('button', {name: 'Call settings'}).click()
+      }
     }
     await viewer.getByRole('button', {name: 'Turn camera on', exact: true}).click()
     await publish(sender)
