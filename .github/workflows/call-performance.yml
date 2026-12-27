@@ -49,6 +49,7 @@ jobs:
             console.log('::notice::'+share.freezeCount+' freezes, '+share.interruptions+' presentation gaps over 180 ms, '+share.renderGaps+' over 500 ms, longest confirmed '+share.longestConfirmedGapMs+' ms, p05 '+share.p05Fps+' fps, '+JSON.stringify(share.heights));
             console.log('::notice::Mean encode '+share.meanEncodeMs+' ms, send '+share.averageSendMs+' ms, buffer '+share.bufferMs+' ms, decode '+share.meanDecodeMs+' ms, paired A/V timestamp p95 '+share.offsetP95Ms+' ms ('+share.offsetSamples+' samples)');
             console.log('::notice::Worst share intervals '+JSON.stringify(share.worst));
+            console.log('::notice::1080p time '+share.fullResolutionMs+' ms, samples below 70% of target input '+share.inputLimited+', sender '+share.encoderLimited+', delivery '+share.deliveryLimited);
           }"
       - if: always()
         uses: actions/upload-artifact@v4

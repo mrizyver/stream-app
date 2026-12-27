@@ -23,12 +23,15 @@ function recoveryPeer() {
   const encoder = {type: 'outbound-rtp', kind: 'video', mid: '2', id: 'encoder', mediaSourceId: 'source',
     codecId: 'codec', framesEncoded: 30, framesSent: 30, totalEncodeTime: .3, timestamp: 2000}
   const sender = {getParameters: () => ({encodings: [{}]}), setParameters: vi.fn().mockResolvedValue(undefined)}
+  const screen = {getParameters: () => ({encodings: [{}]}), setParameters: vi.fn().mockResolvedValue(undefined)}
+  vi.stubGlobal('MediaStream', class { addTrack() {} })
   vi.stubGlobal('RTCPeerConnection', class {
     connectionState = 'connected'
     signalingState = 'stable'
     restartIce = restart
     addTrack() { return sender }
-    getTransceivers() { return [{mid: '2', sender}] }
+    addTransceiver() { return {mid: '3', sender: screen} }
+    getTransceivers() { return [{mid: '2', sender}, {mid: '3', sender: screen}] }
     async getStats() { return new Map<string, object>([[report.id, {...report}], ['source', {...source}],
       ['encoder', {...encoder}], ['codec', {mimeType: 'video/H264'}]]) }
     close() {}
@@ -42,7 +45,7 @@ function recoveryPeer() {
   }
   pc.ontrack?.({receiver, track, transceiver: {mid: '1'}} as unknown as RTCTrackEvent)
   peer.signal({sources: [{mid: '1', name: encodeSource({kind: 'camera', id: 'camera', label: 'Camera'}), muted: false}]})
-  return {peer, change, restart, rebuild, fail, report, log, source, encoder}
+  return {peer, change, restart, rebuild, fail, report, log, source, encoder, sender, screen}
 }
 
 it('retries ICE once, then rebuilds a failed transport without repeating errors', async () => {
@@ -132,6 +135,38 @@ it('responds to sustained slow encoding when Chrome reports no CPU limit', async
     }
     expect(log.mock.calls.flat().join(' ')).toContain('reducing video quality')
     expect(peer.plan).toEqual({camera: 480, share: 0, fps: 15})
+  } finally { peer.close() }
+})
+
+it('reduces camera work before reducing a presentation under sustained encoder pressure', async () => {
+  const {peer, source, encoder, sender, screen} = recoveryPeer()
+  try {
+    for (const kind of ['camera', 'share'] as const) {
+      await peer.publish({source: {id: kind, kind, label: kind}, muted: false,
+        track: {kind: 'video', enabled: true, getSettings: () => ({height: kind === 'camera' ? 720 : 1080})} as MediaStreamTrack})
+    }
+    encoder.mid = '3'
+    await vi.advanceTimersByTimeAsync(2000)
+    async function overloaded() {
+      source.frames += 60
+      encoder.framesEncoded += 16
+      encoder.framesSent += 16
+      encoder.totalEncodeTime += .7
+      encoder.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    await overloaded()
+    await overloaded()
+    expect(peer.plan).toEqual({camera: 480, share: 1080, fps: 30})
+    expect(sender.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
+      encodings: [expect.objectContaining({maxFramerate: 15})],
+    }))
+    expect(screen.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
+      encodings: [expect.objectContaining({maxFramerate: 30})],
+    }))
+    await overloaded()
+    await overloaded()
+    expect(peer.plan).toEqual({camera: 480, share: 720, fps: 15})
   } finally { peer.close() }
 })
 

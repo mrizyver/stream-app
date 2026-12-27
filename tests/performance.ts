@@ -154,6 +154,22 @@ function summarize(rows: Row[], feed: Feed) {
     decoded: current.frames - values[i].frames,
     captured: (outbound[i + 1]?.captured ?? 0) - (outbound[i]?.captured ?? 0),
   })).sort((a, b) => b.freezeMs - a.freezeMs).slice(0, 3)
+  let fullResolutionMs = 0, inputLimited = 0, encoderLimited = 0, deliveryLimited = 0
+  for (let i = 1; i < values.length; i++) {
+    const duration = values[i].ms - values[i - 1].ms
+    const before = outbound[i - 1], after = outbound[i]
+    if (values[i].height === 1080) fullResolutionMs += duration
+    if (!before || !after || before.mid !== after.mid || duration < 500) continue
+    const input = (after.captured ?? 0) - (before.captured ?? 0)
+    const sentFrames = (after.sent ?? 0) - (before.sent ?? 0)
+    const decoded = values[i].frames - values[i - 1].frames
+    const source = feed === 'viewerCamera' ? rows[i].viewer : rows[i].sender
+    const expected = duration * source.plan.fps / 1000
+    if (expected <= 0 || input < 0 || sentFrames < 0 || decoded < 0) continue
+    if (input < expected * .7) inputLimited++
+    if (sentFrames < Math.min(input, expected) * .7) encoderLimited++
+    if (decoded < sentFrames * .7) deliveryLimited++
+  }
   return {feed, frames, meanFps: +(frames * 1000 / elapsed).toFixed(2), p05Fps: +percentile(rates, .05).toFixed(2),
     Mbps: +(bytes * 8 / elapsed / 1000).toFixed(2), heights, changes, pausedMs: paused, missingMs: missing,
     missingEvents, stalledMs: stalled, stallEvents, longestStallMs: longest, renderGaps: gaps,
@@ -168,6 +184,7 @@ function summarize(rows: Row[], feed: Feed) {
     averageSendMs: +(((end?.sendDelay ?? 0) - (start?.sendDelay ?? 0)) /
       Math.max(1, (end?.packets ?? 0) - (start?.packets ?? 0))).toFixed(2),
     offsetSamples: offsets.length, offsetP95Ms: percentile(offsets, .95), worst,
+    fullResolutionMs, inputLimited, encoderLimited, deliveryLimited,
     bufferMs: Math.round((last.bufferMs - first.bufferMs) / Math.max(1, last.emitted - first.emitted)),
     meanDecodeMs: +((last.decodeMs - first.decodeMs) / Math.max(1, frames)).toFixed(2)}
 }

@@ -73,6 +73,7 @@ export class Peer {
   private samples = 0
   private lastPlan = ''
   private load = {reduced: false, samples: 0}
+  private cameraLoad = {reduced: false, samples: 0}
   private lastMetadata = ''
   private disconnectedAt = 0
   private restarts = 0
@@ -409,7 +410,11 @@ export class Peer {
       this.lastPlan = sourcesKey
       this.bandwidth = {...this.bandwidth, constrained: 0, recovery: 0}
     }
+    if (!sharing || !camera || !settings.adaptive || this.override !== null) {
+      this.cameraLoad = {reduced: false, samples: 0}
+    }
     const plan = planVideo(settings, sharing, camera, audio, this.override ?? this.bandwidth.estimate, this.load.reduced)
+    if (this.cameraLoad.reduced && plan.camera) plan.camera = Math.min(plan.camera, 480)
     const changed = JSON.stringify(plan) !== JSON.stringify(this.plan)
     for (const [entry, sender] of this.senders) {
       if (this.closed || this.senders.get(entry) !== sender) continue
@@ -421,15 +426,16 @@ export class Peer {
       const sound = entry.track.kind === 'audio'
       const priority = sound ? 'high' : screen ? 'medium' : 'low'
       const active = sound || height > 0
+      const fps = this.cameraLoad.reduced && !screen ? Math.min(plan.fps || 15, 15) : plan.fps || 15
       const maximum = sound ? (entry.source.kind === 'mic' ? 64_000 : 128_000) :
-        bitrate(height || 480, plan.fps || 15, screen)
+        bitrate(height || 480, fps, screen)
       const actual = entry.track.getSettings().height ?? (screen ? settings.share : settings.camera)
       const scale = height ? Math.max(1, actual / height) : 1
       if (encoding.active === active && encoding.maxBitrate === maximum && encoding.priority === priority &&
-          (sound || (encoding.scaleResolutionDownBy === scale && encoding.maxFramerate === (plan.fps || 15)))) continue
+          (sound || (encoding.scaleResolutionDownBy === scale && encoding.maxFramerate === fps))) continue
       Object.assign(encoding, {priority, active, maxBitrate: maximum})
       if (!sound) {
-        encoding.maxFramerate = plan.fps || 15
+        encoding.maxFramerate = fps
         encoding.scaleResolutionDownBy = scale
         parameters.degradationPreference = 'maintain-resolution'
       }
@@ -522,7 +528,9 @@ export class Peer {
     const sent = sample.sent - previous.sent
     // An idle desktop can legitimately produce no new frames. Compare actual
     // camera/screen input with the configured sender cap before flagging gaps.
-    const expected = Math.min(captured, elapsed * this.plan.fps)
+    const sender = this.connection.getTransceivers().find(item => item.mid === report.mid)?.sender
+    const fps = sender?.getParameters().encodings[0]?.maxFramerate ?? this.plan.fps
+    const expected = Math.min(captured, elapsed * fps)
     if (elapsed <= 0 || expected < 10 || encoded < 0 || sent < 0 || sent >= expected * .7) return
     const codec = stats.get(report.codecId ?? '')?.mimeType
     const name = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'].includes(codec) ? codec : 'unknown'
@@ -533,7 +541,7 @@ export class Peer {
     // Chromium can report "none" during severe frame loss. Treat slow
     // encoding as CPU pressure only when input is moving and the encoder
     // itself misses its frame budget, excluding pacing and network delays.
-    return encoded < expected * .7 && mean * this.plan.fps >= 800 &&
+    return encoded < expected * .7 && mean * fps >= 800 &&
       report.qualityLimitationReason !== 'bandwidth'
   }
 
@@ -566,8 +574,13 @@ export class Peer {
       if (report.type === 'outbound-rtp' && report.qualityLimitationReason === 'cpu') cpuLimited = true
     })
     if (!this.senders.size) return
+    // Shed camera work first. Only reduce the presentation if the encoder
+    // remains overloaded after two further samples at the lower camera cap.
+    const cameraReduced = this.cameraLoad.reduced
+    const shared = this.plan.camera > 0 && this.plan.share > 0
+    this.cameraLoad = encoderLoad(this.cameraLoad, cpuLimited && shared)
     const reduced = this.load.reduced
-    this.load = encoderLoad(this.load, cpuLimited)
+    this.load = encoderLoad(this.load, cpuLimited && (!shared || cameraReduced))
     if (reduced !== this.load.reduced) {
       this.log(reduced ? 'encoder CPU recovered' : 'encoder CPU limited, reducing video quality')
       if (reduced && this.plan.fps && this.override === null) {
@@ -577,8 +590,8 @@ export class Peer {
           (this.plan.camera ? bitrate(this.plan.camera, this.plan.fps, false) : 0)
         this.bandwidth = {estimate: current, constrained: 0, recovery: 0}
       }
-      await this.applyPlan()
     }
+    if (cameraReduced !== this.cameraLoad.reduced || reduced !== this.load.reduced) await this.applyPlan()
     if (available === undefined) {
       this.bandwidth = {...this.bandwidth, constrained: 0, recovery: 0}
       return
