@@ -16,6 +16,8 @@ type TestWindow = Window & {
   probe: () => {label: string; playing: boolean; tones: number[]; rms: number}[]
   measureMovie: () => {flashes: number[]; pulses: number[]; stop: () => void}
   peers: RTCPeerConnection[]
+  signals: WebSocket[]
+  remoteId?: string
   receivers: Record<string, RTCRtpReceiver>
   relayCandidate?: (candidate: string) => Promise<string | null>
 }
@@ -56,6 +58,18 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
       state.movieMotion = sustained || !!state.relayCandidate
       if (sustained) Object.assign(window, {movieOnly: true})
       state.peers = []
+      state.signals = []
+      const Socket = window.WebSocket
+      window.WebSocket = class extends Socket {
+        constructor(url: string | URL, protocols?: string | string[]) {
+          super(url, protocols)
+          state.signals.push(this)
+          this.addEventListener('message', event => {
+            const message = JSON.parse(event.data)
+            if (message.type === 'signal') state.remoteId = message.from
+          })
+        }
+      }
       state.receivers = {}
       const Original = window.RTCPeerConnection
       window.RTCPeerConnection = class extends Original {
@@ -129,6 +143,24 @@ test('signaling reconnect keeps healthy media, but rebuilds after a missed negot
     await expect.poll(() => peers(sender)).toEqual(['closed', 'connected'])
     await expect.poll(() => peers(viewer)).toEqual(['closed', 'connected'])
     await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(5)
+    await expect(viewer.locator(share)).toHaveCount(1)
+  })
+})
+
+test('a one-sided departure recovers the call without leaving the room', async () => {
+  await twoCameraCall(async (_, viewer) => {
+    // Deliver the coordinator's departure to just one side, then let its
+    // grace period expire. The other side still has a live room socket.
+    await viewer.evaluate(() => {
+      const state = window as unknown as TestWindow
+      state.signals.at(-1)!.dispatchEvent(new MessageEvent('message', {
+        data: JSON.stringify({type: 'left', identity: state.remoteId}),
+      }))
+    })
+    await expect(viewer.getByText('connected · 1 people')).toBeVisible({timeout: 20000})
+    await expect(viewer.getByText('connected · 2 people')).toBeVisible({timeout: 60000})
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(5)
+    await expect(viewer.locator(camera)).toBeVisible()
     await expect(viewer.locator(share)).toHaveCount(1)
   })
 })

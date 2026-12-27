@@ -28,7 +28,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: Check signaling recovery, camera fallback, playback and PiP
-        run: npm run e2e -- tests/bandwidth.spec.ts tests/remote-playback.spec.ts tests/layout.spec.ts -g "signaling reconnect|presenter camera remains|playback control starts|only the presenter|picture-in-picture controls|layouts focus" --reporter=list,github
+        run: npm run e2e -- tests/bandwidth.spec.ts tests/remote-playback.spec.ts tests/layout.spec.ts -g "signaling reconnect|one-sided departure|presenter camera remains|playback control starts|only the presenter|picture-in-picture controls|layouts focus" --reporter=list,github
       - name: Measure two muted Electron clients with a moving 1080p30 share and both cameras
         if: always()
         env:
@@ -42,7 +42,8 @@ jobs:
           import {readFileSync,globSync} from 'node:fs';
           for(const file of globSync('test-results/**/summary.json')){
             const result=JSON.parse(readFileSync(file,'utf8'));
-            for(const feed of result.results) console.log('::notice::'+feed.feed+' '+feed.meanFps+' fps, missing '+feed.missingMs+' ms, freeze '+feed.freezeMs+' ms, longest render gap '+feed.longestRenderGapMs+' ms');
+            for(const feed of result.results) console.log('::notice::'+feed.feed+' '+feed.meanFps+' fps, missing '+feed.missingMs+' ms, freeze '+feed.freezeMs+' ms, longest decode stall '+feed.longestStallMs+' ms, rendered '+feed.rendered+' frames, longest render gap '+feed.longestRenderGapMs+' ms');
+            console.log('::notice::'+result.samples+' samples, CPU limited '+result.cpuLimitedSamples+', bandwidth limited '+result.bandwidthLimitedSamples+', disconnected '+result.disconnectedSamples+', hidden '+result.hiddenSamples);
           }"
       - if: always()
         uses: actions/upload-artifact@v4

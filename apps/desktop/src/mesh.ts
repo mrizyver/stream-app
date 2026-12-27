@@ -24,6 +24,8 @@ export class Mesh {
   private readonly resumable = new Set<string>()
   private readonly dirty = new Set<string>()
   private readonly replacements = new Map<string, number>()
+  private readonly rosterChecks = new Set<string>()
+  private readonly responseTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private lastPong = 0
   private closed = false
   private ready?: {resolve: () => void; reject: (error: Error) => void}
@@ -113,22 +115,29 @@ export class Mesh {
       this.dirty.add(id)
       return
     }
-    if (notify && !this.resumable.has(id)) {
-      // Older peers do not understand a direct replacement. Rejoin signaling
-      // so they see a departure and a fresh join through the existing protocol.
-      this.socket?.close()
-      return
-    }
-    if (notify) this.control(id, 'replace')
     const attempts = (this.replacements.get(id) ?? 0) + 1
     if (attempts > 2) {
       this.remove(id)
       this.fail(Error('Direct connection failed. Try another network.'))
       return
     }
+    if (notify && !this.resumable.has(id)) return this.refreshRoster(id)
+    if (notify) this.control(id, 'replace')
     this.log('rebuilding direct connection attempt=' + attempts)
     this.add(person, this.peers.get(id)?.recoveryStart ?? performance.now())
     this.replacements.set(id, attempts)
+  }
+
+  private refreshRoster(id: string) {
+    if (this.closed || this.state !== 'connected') return
+    if (this.rosterChecks.has(id)) {
+      this.remove(id)
+      this.fail(Error('Direct connection failed. Try another network.'))
+      return
+    }
+    this.rosterChecks.add(id)
+    this.log('peer did not respond, refreshing room membership')
+    this.socket?.close()
   }
 
   private resume(id: string, control: Control) {
@@ -167,7 +176,7 @@ export class Mesh {
             this.suspended.set(id, setTimeout(() => this.replace(id, true), 3000))
             this.control(id, 'resume')
           } else if (this.resumable.has(id)) this.replace(id, true)
-          else this.add(person)
+          else this.add(person, this.peers.get(id)?.recoveryStart)
         }
         this.ready?.resolve()
         this.ready = undefined
@@ -181,6 +190,7 @@ export class Mesh {
         break
       case 'signal':
         if (!this.peers.has(message.from)) break
+        this.clearResponseTimer(message.from)
         if (message.data.resumable === true) this.resumable.add(message.from)
         if (message.data.control) this.resume(message.from, message.data.control)
         else if ('playback' in message.data) this.playback(message.from, message.data.playback)
@@ -207,18 +217,36 @@ export class Mesh {
       }
       this.send({type: 'signal', to: id, data: {...data, resumable: true}})
     }, () => {
-      if (peer.healthy) this.replacements.delete(id)
+      if (peer.healthy) {
+        this.replacements.delete(id)
+        this.rosterChecks.delete(id)
+        this.clearResponseTimer(id)
+      }
       this.changed()
     }, this.fail, () => {
       if (this.peers.get(id) === peer) this.replace(id, true)
     }, recoveryStart)
     this.peers.set(id, peer)
     this.participants.set(id, person)
+    // A replacement may get no answer if only the other side saw a departure.
+    // Refresh membership once to reconcile the room and announce us again.
+    if (recoveryStart !== undefined) {
+      this.responseTimers.set(id, setTimeout(() => {
+        this.responseTimers.delete(id)
+        if (!peer.healthy && this.peers.get(id) === peer) this.refreshRoster(id)
+      }, 10000))
+    }
     for (const entry of this.publications()) void peer.publish(entry)
     this.changed()
   }
 
+  private clearResponseTimer(id: string) {
+    clearTimeout(this.responseTimers.get(id))
+    this.responseTimers.delete(id)
+  }
+
   private remove(id: string) {
+    this.clearResponseTimer(id)
     this.clearSuspension(id)
     this.resumable.delete(id)
     this.dirty.delete(id)
@@ -253,6 +281,9 @@ export class Mesh {
     this.socket?.close()
     for (const timer of this.suspended.values()) clearTimeout(timer)
     this.suspended.clear()
+    for (const timer of this.responseTimers.values()) clearTimeout(timer)
+    this.responseTimers.clear()
+    this.rosterChecks.clear()
     for (const peer of this.peers.values()) peer.close()
     this.peers.clear()
     this.participants.clear()

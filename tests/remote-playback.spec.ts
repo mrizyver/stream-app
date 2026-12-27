@@ -112,6 +112,33 @@ async function clearFocus(page: Page) {
   await expect(page.locator('body')).toBeFocused()
 }
 
+// A 350 ms pulse can appear and disappear between two Playwright polls on
+// a busy runner. Observe its insertion on the presenter before triggering it.
+async function expectPulse(page: Page, name: string, trigger: () => Promise<void>) {
+  const tile = page.locator('figure[data-kind=person][aria-label="' + name + '"]')
+  const pulse = await tile.evaluateHandle(element => {
+    const state = {count: 0}
+    const observer = new MutationObserver(records => {
+      for (const record of records) {
+        for (const item of record.addedNodes) {
+          if (item instanceof HTMLElement && item.matches('[data-playback-notice]')) state.count++
+        }
+      }
+    })
+    observer.observe(element, {childList: true})
+    return {state, observer}
+  })
+  try {
+    await trigger()
+    await expect.poll(() => pulse.evaluate(({state}) => state.count)).toBe(1)
+    await expect(tile.locator('[data-playback-notice]')).toHaveCount(0)
+    expect(await pulse.evaluate(({state}) => state.count)).toBe(1)
+  } finally {
+    await pulse.evaluate(({observer}) => observer.disconnect())
+    await pulse.dispose()
+  }
+}
+
 test('playback control starts enabled and follows the selected share from anywhere in the call', async ({openClient}) => {
   const host = await openClient('Alex')
   const invite = await inviteLink(host.page)
@@ -209,7 +236,7 @@ test('playback control starts enabled and follows the selected share from anywhe
   ])
   await expect(notice).toHaveCount(0)
   await alex.hover()
-  await Promise.all([expect(notice).toBeVisible(), button(alex, 'Play or pause').click()])
+  await expectPulse(host.page, 'Bea', () => button(alex, 'Play or pause').click())
   expect(await host.requests()).toBe(++requests)
   await expect(notice).toHaveCount(0)
 
@@ -266,10 +293,7 @@ test('playback control starts enabled and follows the selected share from anywhe
   await expect(control(alex)).toHaveCount(0)
   await host.respond('toggle')
   await focusShare(alexForChris)
-  await Promise.all([
-    expect(host.page.locator('figure[data-kind=person][aria-label=Chris] [data-playback-notice]')).toBeVisible(),
-    pressSpace(other.page, alexForChris, 'toggle'),
-  ])
+  await expectPulse(host.page, 'Chris', () => pressSpace(other.page, alexForChris, 'toggle'))
   expect(await host.requests()).toBe(++requests)
 })
 
