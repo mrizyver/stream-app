@@ -18,12 +18,19 @@ function recoveryPeer() {
   const track = {kind: 'video', readyState: 'live'}
   const receiver = {track}
   const report = {id: 'video', mid: '1', type: 'inbound-rtp', kind: 'video',
-    bytesReceived: 100, framesDecoded: 10, timestamp: 2000, freezeCount: 0}
+    bytesReceived: 100, framesDecoded: 10, timestamp: 2000, freezeCount: 0, totalFreezesDuration: 0}
+  const source = {frames: 30}
+  const encoder = {type: 'outbound-rtp', kind: 'video', mid: '2', id: 'encoder', mediaSourceId: 'source',
+    codecId: 'codec', framesEncoded: 30, framesSent: 30, totalEncodeTime: .3, timestamp: 2000}
+  const sender = {getParameters: () => ({encodings: [{}]}), setParameters: vi.fn().mockResolvedValue(undefined)}
   vi.stubGlobal('RTCPeerConnection', class {
     connectionState = 'connected'
     signalingState = 'stable'
     restartIce = restart
-    async getStats() { return new Map([[report.id, {...report}]]) }
+    addTrack() { return sender }
+    getTransceivers() { return [{mid: '2', sender}] }
+    async getStats() { return new Map<string, object>([[report.id, {...report}], ['source', {...source}],
+      ['encoder', {...encoder}], ['codec', {mimeType: 'video/H264'}]]) }
     close() {}
   })
   const peer = new Peer({identity: 'one', name: 'Alex'}, true, true, () => defaultVideoSettings,
@@ -35,7 +42,7 @@ function recoveryPeer() {
   }
   pc.ontrack?.({receiver, track, transceiver: {mid: '1'}} as unknown as RTCTrackEvent)
   peer.signal({sources: [{mid: '1', name: encodeSource({kind: 'camera', id: 'camera', label: 'Camera'}), muted: false}]})
-  return {peer, change, restart, rebuild, fail, report, log}
+  return {peer, change, restart, rebuild, fail, report, log, source, encoder}
 }
 
 it('retries ICE once, then rebuilds a failed transport without repeating errors', async () => {
@@ -70,13 +77,61 @@ it('logs the first new decoded frame after reconnect and coalesces repeated free
     expect(log.mock.calls.flat().join(' ')).toContain('first decoded video after 4400 ms')
     for (let i = 0; i < 6; i++) {
       report.freezeCount++
+      report.totalFreezesDuration += .25
       report.framesDecoded += 60
       report.bytesReceived += 250000
       report.timestamp += 2000
       await vi.advanceTimersByTimeAsync(2000)
     }
     expect(log.mock.calls.filter(([, entry]) => entry.includes('video freeze'))).toHaveLength(1)
+    expect(log.mock.calls.flat().join(' ')).toContain('durationMs=250')
     expect(rebuild).not.toHaveBeenCalled()
+  } finally { peer.close() }
+})
+
+it('distinguishes encoder stalls from idle or deliberately rate-limited shares', async () => {
+  const {peer, log, source, encoder} = recoveryPeer()
+  try {
+    peer.plan = {camera: 480, share: 1080, fps: 15}
+    await vi.advanceTimersByTimeAsync(2000)
+    encoder.timestamp += 2000
+    await vi.advanceTimersByTimeAsync(2000)
+    source.frames += 60
+    encoder.framesEncoded += 30
+    encoder.framesSent += 30
+    encoder.timestamp += 2000
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(log.mock.calls.flat().join(' ')).not.toContain('video sender')
+    for (let i = 0; i < 3; i++) {
+      source.frames += 60
+      encoder.framesEncoded += 6
+      encoder.framesSent += 6
+      encoder.totalEncodeTime += .3
+      encoder.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(log.mock.calls.filter(([, entry]) => entry.includes('video sender'))).toHaveLength(1)
+    expect(log.mock.calls.flat().join(' ')).toContain('video/H264 captured=60 encoded=6 sent=6')
+    expect(log.mock.calls.flat().join(' ')).not.toContain('reducing video quality')
+  } finally { peer.close() }
+})
+
+it('responds to sustained slow encoding when Chrome reports no CPU limit', async () => {
+  const {peer, log, source, encoder} = recoveryPeer()
+  try {
+    await peer.publish({source: {id: 'camera', kind: 'camera', label: 'Camera'}, muted: false,
+      track: {kind: 'video', enabled: true, getSettings: () => ({height: 720})} as MediaStreamTrack})
+    await vi.advanceTimersByTimeAsync(2000)
+    for (let i = 0; i < 2; i++) {
+      source.frames += 60
+      encoder.framesEncoded += 16
+      encoder.framesSent += 16
+      encoder.totalEncodeTime += .7
+      encoder.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(log.mock.calls.flat().join(' ')).toContain('reducing video quality')
+    expect(peer.plan).toEqual({camera: 480, share: 0, fps: 15})
   } finally { peer.close() }
 })
 

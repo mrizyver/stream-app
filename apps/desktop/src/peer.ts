@@ -5,7 +5,8 @@ export type Participant = {identity: string; name: string}
 export type Publication = {source: Source; track: MediaStreamTrack; muted: boolean}
 export type RemoteSource = Publication & {receiver: RTCRtpReceiver}
 type Metadata = {mid: string; name: string; muted: boolean}
-type InboundSample = {bytes: number; frames: number; freezes: number; unchanged: number; timestamp: number}
+type InboundSample = {bytes: number; frames: number; freezes: number; freezeMs: number; unchanged: number; timestamp: number}
+type EncoderSample = {captured: number; encoded: number; sent: number; time: number; timestamp: number}
 type Signal = {
   description?: RTCSessionDescriptionInit
   candidate?: RTCIceCandidateInit
@@ -14,6 +15,30 @@ type Signal = {
 
 // Labels are local to this launch and carry no participant or room identity.
 let peerNumber = 0
+
+// Probe once per renderer, in parallel with room setup. H.264 can be much
+// faster on a hardware encoder, but the software fallback may drop more
+// frames than VP8. Probe the actual WebRTC profiles, not just the MIME type.
+let preferredScreenCodecs: RTCRtpCodec[] | undefined
+let probingScreenCodecs = false
+async function probeScreenCodecs() {
+  if (probingScreenCodecs || !globalThis.navigator?.mediaCapabilities || !globalThis.RTCRtpSender) return
+  probingScreenCodecs = true
+  const codecs = RTCRtpSender.getCapabilities('video')?.codecs
+  if (!codecs) return
+  const profiles = codecs.filter(codec => codec.mimeType === 'video/H264' && codec.sdpFmtpLine)
+  const results = await Promise.all(profiles.map(async codec => {
+    try {
+      const {supported, smooth, powerEfficient} = await navigator.mediaCapabilities.encodingInfo({
+        type: 'webrtc', video: {contentType: codec.mimeType + ';' + codec.sdpFmtpLine,
+          width: 1920, height: 1080, bitrate: 5000000, framerate: 30},
+      })
+      return supported && smooth && powerEfficient
+    } catch { return false }
+  }))
+  const accelerated = profiles.filter((_, index) => results[index])
+  if (accelerated.length) preferredScreenCodecs = [...accelerated, ...codecs.filter(codec => !accelerated.includes(codec))]
+}
 
 // The receiver must request stereo Opus for application audio. Keep microphone
 // and application tracks independent even when they share the same connection.
@@ -28,6 +53,7 @@ export class Peer {
   private readonly logNumber = ++peerNumber
   private path = ''
   private inbound = new Map<string, InboundSample>()
+  private readonly encoders = new Map<string, EncoderSample>()
   private readonly diagnostics = new Map<string, {at: number; suppressed: number}>()
   private link = ''
   private frameCheck?: ReturnType<typeof setTimeout>
@@ -61,6 +87,7 @@ export class Peer {
       bundlePolicy: 'max-bundle',
     })
     const pc = this.connection
+    void probeScreenCodecs()
     // Only the impolite peer reserves empty slots. The answering peer adopts
     // those same transceivers so a simultaneous offer cannot strand a sender.
     if (!polite) {
@@ -331,19 +358,11 @@ export class Peer {
     stream.addTrack(entry.track)
     // addTrack can reuse an empty device slot before its first negotiation.
     const transceiver = this.connection.addTransceiver(entry.track, {streams: [stream]})
-    // At 1080p the software VP8 encoder can overrun a frame interval even
-    // when Chromium reports no CPU limitation. Prefer H.264 for the screen
-    // only, retaining the complete codec list for negotiation and fallback.
-    if (kind === 'share' && transceiver.setCodecPreferences) {
-      const codecs = RTCRtpSender.getCapabilities('video')?.codecs
-      if (codecs?.some(codec => codec.mimeType === 'video/H264')) {
-        const preferred = [...codecs].sort((a, b) =>
-          Number(b.mimeType === 'video/H264') - Number(a.mimeType === 'video/H264'))
-        try {
-          transceiver.setCodecPreferences(preferred)
-        } catch {
-          this.log('screen codec preference unavailable, using default negotiation')
-        }
+    if (kind === 'share' && preferredScreenCodecs && transceiver.setCodecPreferences) {
+      try {
+        transceiver.setCodecPreferences(preferredScreenCodecs)
+      } catch {
+        this.log('screen codec preference unavailable, using default negotiation')
       }
     }
     const sender = transceiver.sender
@@ -439,7 +458,11 @@ export class Peer {
 
   private diagnose(stats: RTCStatsReport) {
     const next = new Map<string, InboundSample>()
+    let encoderOverrun = false
     stats.forEach(report => {
+      if (report.type === 'outbound-rtp' && report.kind === 'video' && this.diagnoseEncoder(stats, report)) {
+        encoderOverrun = true
+      }
       if (report.type === 'transport' && report.selectedCandidatePairId) {
         const pair = stats.get(report.selectedCandidatePairId)
         if (!pair) return
@@ -462,6 +485,7 @@ export class Peer {
       const bytes = report.bytesReceived
       const frames = report.framesDecoded ?? 0
       const freezes = report.freezeCount ?? 0
+      const freezeMs = Math.round((report.totalFreezesDuration ?? 0) * 1000)
       const kind = entry.source.kind
       // Only flag a previously flowing, active track after three unchanged samples.
       const unchanged = previous && bytes > 0 && bytes === previous.bytes ? previous.unchanged + 1 : 0
@@ -472,13 +496,45 @@ export class Peer {
       if (previous && freezes > previous.freezes) {
         const elapsed = Math.max(1, report.timestamp - previous.timestamp)
         this.event(kind + ' freeze', kind + ' video freeze count=' + (freezes - previous.freezes) +
+          ' durationMs=' + (freezeMs - previous.freezeMs) +
           ' decodedFps=' + Math.round((frames - previous.frames) * 1000 / elapsed) +
           ' receivedKbps=' + Math.round((bytes - previous.bytes) * 8 / elapsed) +
           ' lostPackets=' + (report.packetsLost ?? 0) + this.link)
       }
-      next.set(report.id, {bytes, frames, freezes, unchanged, timestamp: report.timestamp})
+      next.set(report.id, {bytes, frames, freezes, freezeMs, unchanged, timestamp: report.timestamp})
     })
     this.inbound = next
+    return encoderOverrun
+  }
+
+  private diagnoseEncoder(stats: RTCStatsReport, report: RTCOutboundRtpStreamStats) {
+    const source = stats.get(report.mediaSourceId ?? '')
+    if (!source || typeof source.frames !== 'number' || report.framesEncoded === undefined ||
+        report.framesSent === undefined || report.totalEncodeTime === undefined) return
+    const sample = {captured: source.frames, encoded: report.framesEncoded, sent: report.framesSent,
+      time: report.totalEncodeTime, timestamp: report.timestamp}
+    const previous = this.encoders.get(report.id)
+    this.encoders.set(report.id, sample)
+    if (!previous || !this.plan.fps || report.active === false) return
+    const elapsed = (sample.timestamp - previous.timestamp) / 1000
+    const captured = sample.captured - previous.captured
+    const encoded = sample.encoded - previous.encoded
+    const sent = sample.sent - previous.sent
+    // An idle desktop can legitimately produce no new frames. Compare actual
+    // camera/screen input with the configured sender cap before flagging gaps.
+    const expected = Math.min(captured, elapsed * this.plan.fps)
+    if (elapsed <= 0 || expected < 10 || encoded < 0 || sent < 0 || sent >= expected * .7) return
+    const codec = stats.get(report.codecId ?? '')?.mimeType
+    const name = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'].includes(codec) ? codec : 'unknown'
+    const mean = Math.round(1000 * (sample.time - previous.time) / Math.max(1, encoded))
+    this.event('encoder ' + report.mid, 'video sender ' + name + ' captured=' + captured +
+      ' encoded=' + encoded + ' sent=' + sent + ' elapsedMs=' + Math.round(elapsed * 1000) +
+      ' encodeMs=' + mean + this.link)
+    // Chromium can report "none" during severe frame loss. Treat slow
+    // encoding as CPU pressure only when input is moving and the encoder
+    // itself misses its frame budget, excluding pacing and network delays.
+    return encoded < expected * .7 && mean * this.plan.fps >= 800 &&
+      report.qualityLimitationReason !== 'bandwidth'
   }
 
   private async sample() {
@@ -496,12 +552,12 @@ export class Peer {
     }
     if (pc.connectionState !== 'connected') return
     const stats = await pc.getStats()
-    this.diagnose(stats)
+    const encoderOverrun = this.diagnose(stats)
     this.align(stats)
     if (this.override !== null || !this.settings().adaptive) return
     let available: number | undefined
     let limited = false
-    let cpuLimited = false
+    let cpuLimited = encoderOverrun
     stats.forEach(report => {
       if (report.type === 'transport' && report.selectedCandidatePairId) {
         available = stats.get(report.selectedCandidatePairId)?.availableOutgoingBitrate
@@ -541,6 +597,7 @@ export class Peer {
     clearInterval(this.timer)
     clearTimeout(this.frameCheck)
     this.connection.close()
+    this.encoders.clear()
     this.incoming.clear()
     this.senders.clear()
     this.streams.clear()
