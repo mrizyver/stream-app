@@ -443,7 +443,7 @@ func playPause() throws {
         guard let event = NSEvent.otherEvent(
             with: .systemDefined, location: .zero,
             modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(flags)),
-            timestamp: 0, windowNumber: 0, context: nil,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
             subtype: Int16(NX_SUBTYPE_AUX_CONTROL_BUTTONS),
             data1: (Int(NX_KEYTYPE_PLAY) << 16) | flags, data2: -1
         )?.cgEvent else {
@@ -451,8 +451,102 @@ func playPause() throws {
         }
         return event
     }
-    for event in events { event.post(tap: .cghidEventTap) }
+    // macOS processes media-key down and up separately. A zero-duration pair
+    // with an unset timestamp can be missed by the active player.
+    events[0].post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.035)
+    if let now = CGEvent(source: nil) { events[1].timestamp = now.timestamp }
+    events[1].post(tap: .cghidEventTap)
     print("toggle")
+}
+
+private func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success else { return nil }
+    return value
+}
+
+private func element(_ parent: AXUIElement, _ key: String) -> AXUIElement? {
+    guard let value = attribute(parent, key), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+private func bounds(_ window: AXUIElement) -> CGRect? {
+    guard let position = attribute(window, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
+          let size = attribute(window, kAXSizeAttribute), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+    var origin = CGPoint.zero
+    var dimensions = CGSize.zero
+    guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+          AXValueGetValue(size as! AXValue, .cgSize, &dimensions) else { return nil }
+    return CGRect(origin: origin, size: dimensions)
+}
+
+// Inspect only the focused element and its ancestors. A browser tab, an
+// address bar, a text input or a volume slider is not a playback target.
+private func playerFocused(_ focused: AXUIElement) -> Bool {
+    var current = focused
+    for depth in 0..<16 {
+        guard let role = attribute(current, kAXRoleAttribute) as? String else { return false }
+        switch role {
+        case "AXVideo", "AXMovie": return true
+        case "AXGroup", "AXLayoutArea", "AXGenericContainer": break
+        case "AXButton" where depth == 0:
+            let title = attribute(current, kAXTitleAttribute) as? String ?? ""
+            let label = (title.isEmpty ? attribute(current, kAXDescriptionAttribute) as? String ?? "" : title).lowercased()
+            guard label == "play" || label == "pause" || label.hasPrefix("play (") || label.hasPrefix("pause (")
+                || label == "воспроизвести" || label == "пауза" else { return false }
+        default: return false
+        }
+        let id = attribute(current, "AXDOMIdentifier") as? String
+        let classes = attribute(current, "AXDOMClassList") as? [String] ?? []
+        if id == "movie_player" || classes.contains(where: {
+            ["html5-video-player", "jwplayer", "video-js", "plyr", "vjs-tech", "playerjs"].contains($0)
+        }) { return true }
+        guard let parent = element(current, kAXParentAttribute) else { return false }
+        current = parent
+    }
+    return false
+}
+
+private func foregroundWindow(_ id: CGWindowID, _ pid: pid_t) -> CGRect? {
+    guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == pid,
+          app.bundleIdentifier == "com.google.Chrome",
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                   kCGNullWindowID) as? [[String: Any]],
+          let front = windows.first(where: { $0[kCGWindowLayer as String] as? Int == 0 }),
+          front[kCGWindowOwnerPID as String] as? pid_t == pid,
+          front[kCGWindowNumber as String] as? CGWindowID == id,
+          let data = front[kCGWindowBounds as String] as? [String: Any] else { return nil }
+    return CGRect(dictionaryRepresentation: data as CFDictionary)
+}
+
+private func seek(_ direction: String, _ id: CGWindowID) -> Bool {
+    guard CGPreflightPostEventAccess(), AXIsProcessTrusted(),
+          let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+          let frame = foregroundWindow(id, pid) else { return false }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.15)
+    guard let window = element(app, kAXFocusedWindowAttribute), bounds(window) == frame,
+          let focus = element(app, kAXFocusedUIElementAttribute),
+          let owner = element(focus, kAXWindowAttribute), CFEqual(owner, window),
+          playerFocused(focus) else { return false }
+
+    let key: CGKeyCode = direction == "backward" ? 123 : 124
+    let modifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+    guard let source = CGEventSource(stateID: .privateState),
+          let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+          let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false),
+          let current = element(app, kAXFocusedUIElementAttribute), CFEqual(current, focus),
+          foregroundWindow(id, pid) == frame,
+          CGEventSource.flagsState(.combinedSessionState).intersection(modifiers).isEmpty,
+          !CGEventSource.keyState(.combinedSessionState, key: key) else { return false }
+    // Address the verified process directly. Never activate a window or
+    // let the event fall through to a different application after a focus change.
+    down.flags = []
+    up.flags = []
+    down.postToPid(pid)
+    up.postToPid(pid)
+    return true
 }
 #endif
 
@@ -473,6 +567,10 @@ do {
     #if !ROOMTONE_TEST
     // Only the presenter can request permission. A remote command only
     // preflights the existing grant and must never trigger the system prompt.
+    if args.count == 2, args[1] == "playback-status" {
+        print(CGPreflightPostEventAccess() ? "granted" : "not-determined")
+        exit(0)
+    }
     if args.count == 2, args[1] == "playback-access" {
         guard CGPreflightPostEventAccess() || CGRequestPostEventAccess() else {
             throw Failure("Accessibility permission required.")
@@ -482,6 +580,12 @@ do {
     }
     if args.count == 2, args[1] == "play-pause" {
         try playPause()
+        exit(0)
+    }
+    if args.count == 4, args[1] == "seek", ["backward", "forward"].contains(args[2]),
+       !args[3].isEmpty, args[3].utf8.allSatisfy({ (48...57).contains($0) }),
+       let id = CGWindowID(args[3]), id != kCGNullWindowID {
+        print(seek(args[2], id) ? "sent" : "unavailable")
         exit(0)
     }
     #endif
@@ -495,6 +599,6 @@ do {
         catch { capture.stop(); throw error }
         withExtendedLifetime(capture) { dispatchMain() }
     } else {
-        throw Failure("Usage: audio-capture list | playback-access | play-pause | capture <id|system> <callRootPid>")
+        throw Failure("Usage: audio-capture list | playback-status | playback-access | play-pause | seek <backward|forward> <windowId> | capture <id|system> <callRootPid>")
     }
 } catch { fail(error) }

@@ -3,31 +3,111 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101318">
-  <meta name="description" content="Watch films online with friends in Roomtone. Enjoy clear sound with separate volume controls for the film and each voice. Download for macOS, Windows, Ubuntu or Fedora.">
-  <title>Download Roomtone</title>
+  <meta name="theme-color" content="#261c32">
+  <title>Watch Movies Together Online | Room Tone</title>
+  <meta name="description" content="Watch movies together online with your partner or friends. Talk as you watch and pause whenever you like. Free. No ads, subscriptions or accounts.">
+  <link rel="canonical" href="https://roomtone-downloads.pages.dev/">
+  <link rel="icon" href="/favicon.png" type="image/png" sizes="96x96">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/site.webmanifest">
+  <meta property="og:site_name" content="Room Tone">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Watch Movies Together Online | Room Tone">
+  <meta property="og:description" content="Watch movies together online with your partner or friends. Talk as you watch and pause whenever you like. Free. No ads, subscriptions or accounts.">
+  <meta property="og:url" content="https://roomtone-downloads.pages.dev/">
+  <meta property="og:image" content="https://roomtone-downloads.pages.dev/images/room-tone.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Room Tone. Make tonight a movie night.">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/site.mjs"></script>
+  <script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "url": "https://roomtone-downloads.pages.dev/",
+      "name": "Room Tone",
+      "alternateName": "Roomtone",
+      "publisher": {
+        "@type": "Organization",
+        "name": "Room Tone",
+        "url": "https://roomtone-downloads.pages.dev/",
+        "logo": "https://roomtone-downloads.pages.dev/logo.png"
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "name": "Room Tone",
+      "url": "https://roomtone-downloads.pages.dev/",
+      "description": "Watch movies together online with your partner or friends. Talk as you watch and pause whenever you like. Free. No ads, subscriptions or accounts.",
+      "image": "https://roomtone-downloads.pages.dev/images/watch.webp",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "macOS, Windows, Linux",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    }
+  ]
+}</script>
 </head>
 <body>
   <header>
-    <strong><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Roomtone</strong>
-    <nav aria-label="Project">
-      <a href="#install">Install guide</a>
-      <a href="https://github.com/mrizyver/stream-app">Source code <span aria-hidden="true">↗</span></a>
-    </nav>
+    <div class="wrap bar">
+      <a class="brand" href="/"><img src="/logo.png" width="38" height="38" alt="">Room Tone</a>
+      <nav aria-label="Main">
+        <a href="/#guides">Guides</a>
+        <a href="/#install">Install guide</a>
+        <a class="pill" href="/#downloads">Download</a>
+      </nav>
+    </div>
   </header>
   <main>
-    <div class="hero">
-      <canvas aria-hidden="true"></canvas>
-      <h1>Download<br>Roomtone<span>.</span></h1>
-      <p>Roomtone makes it easy to watch films online with friends. Enjoy clear sound and adjust the volume of the film and each voice separately.</p>
-    </div>
-    <section aria-labelledby="downloads">
+    <section class="night">
+      <div class="wrap hero">
+        <div>
+          <h1>Make tonight<br>a <em>movie night.</em></h1>
+          <p>Watch a movie together online and hear each other clearly. Share a film tab in desktop Chrome and invite your partner or friends to watch in their browser.</p>
+          <strong>Free. No ads, subscriptions or accounts.</strong>
+          <div class="hero-actions">
+            <a class="pill" href="https://roomtone-web-9eu.pages.dev/">Open in browser</a>
+            <a href="#downloads">Download for desktop <span aria-hidden="true">↓</span></a>
+          </div>
+        </div>
+        <div class="portrait">
+          <img src="/images/hero.webp" alt="A woman smiling at her laptop on a sofa" fetchpriority="high">
+          <img src="/images/partner.webp" alt="Her partner watching from home in headphones">
+        </div>
+      </div>
+    </section>
+    <section class="wrap block setup" aria-labelledby="setup">
+      <figure>
+        <img src="/images/watch.webp" alt="Room Tone showing a movie and a friend’s video beside it" loading="lazy" width="1280" height="800">
+      </figure>
+      <div>
+        <h2 id="setup">Two couches.<br>One movie night.</h2>
+        <ol>
+          <li>Create a room and invite your friends.</li>
+          <li>Join without an account.</li>
+          <li>Get cozy and watch together.</li>
+        </ol>
+        <a class="text-link" href="/articles/watch-movies-together-online/">How to watch together</a>
+      </div>
+    </section>
+    <section class="wrap sound" aria-labelledby="sound">
+      <div>
+        <h2 id="sound">Hear every word.</h2>
+        <p>Turn down the movie and keep your partner’s voice clear.</p>
+      </div>
+      <img src="/images/mix.webp" width="1280" height="800" loading="lazy" alt="Room Tone’s stream sound menu with the movie volume set to 40 percent">
+    </section>
+    <section class="wrap block" aria-labelledby="downloads">
       <div class="heading">
-        <h2 id="downloads">Desktop installers</h2>
-        <span class="build">Test builds</span>
-        <a id="notes" href="https://github.com/mrizyver/stream-app/releases">Releases <span aria-hidden="true">↗</span></a>
+        <h2 id="downloads">Download for desktop</h2>
+        <a id="notes" href="https://github.com/mrizyver/stream-app/releases">Releases</a>
       </div>
       <div class="status">
         <span role="status">Checking for a release…</span>
@@ -60,16 +140,10 @@
         </article>
       </div>
       <noscript>Enable JavaScript to check the latest release or visit the releases page.</noscript>
-      <details id="checksums" hidden>
-        <summary>SHA-256 checksums</summary>
-        <p>Compare the hash of your download with the matching entry below.</p>
-        <div id="hashes"></div>
-        <a id="sums">Download SHA256SUMS</a>
-      </details>
     </section>
-    <section id="install" aria-labelledby="guide">
+    <section class="wrap" id="install" aria-labelledby="guide">
       <h2 id="guide">Installation</h2>
-      <p>Use the official release links above and check the SHA-256 hash before opening a file. If your system blocks a file, keep its protections enabled and check with the sender.</p>
+      <p>Choose the installer for your computer above. If your system blocks a file, keep its protections enabled and check with the sender.</p>
       <details>
         <summary>macOS</summary>
         <p>In About This Mac, check that Chip lists an Apple M-series chip. Open the DMG and drag Roomtone into Applications. This build has an ad hoc signature and lacks Apple notarization.</p>
@@ -86,10 +160,66 @@
       </details>
       <details>
         <summary>Join a call</summary>
-        <p>Open your invitation link and choose Open Roomtone. You can also paste the link in the Invitation field in Roomtone. Enter your name, check your devices and select Join room.</p>
+        <p>Open the invitation and choose your browser or the desktop app. Enter your name and select Join room. You can also paste the link into either app.</p>
       </details>
       <p>To update Roomtone, download and install the new version manually.</p>
     </section>
+
+    <section class="wrap block" aria-labelledby="guides">
+      <h2 id="guides">Movie night guides</h2>
+      <div class="guides">
+        <a href="/articles/long-distance-date-ideas/">
+          <img src="/images/hero.webp" alt="" loading="lazy">
+          <h3>How to Spend Time Together in a Long-Distance Relationship</h3>
+        </a>
+        <a href="/articles/watch-movies-together-online/">
+          <img src="/images/watch.webp" alt="" loading="lazy">
+          <h3>How to Watch a Movie Together Online When You’re Apart</h3>
+        </a>
+        <a href="/articles/best-watch-party-apps/">
+          <img src="/images/film.webp" alt="" loading="lazy">
+          <h3>Best Apps for Watching Movies Together Online</h3>
+        </a>
+      </div>
+    </section>
+    <section class="wrap comparison" aria-labelledby="compare">
+      <h2 id="compare">Desktop or web?</h2>
+      <p>Watch in your browser without installing anything. Use desktop Google Chrome to share a film tab with sound.</p>
+      <table>
+        <thead><tr><th scope="col">Feature</th><th scope="col">Desktop</th><th scope="col">Web</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Watch and talk</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+          <tr><th scope="row">High sound quality</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+          <tr><th scope="row">Viewers can pause with permission</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+          <tr><th scope="row">Viewers can rewind or skip ahead</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+          <tr><th scope="row">No installation</th><td><span class="no" aria-hidden="true">×</span><span class="sr">No</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+          <tr><th scope="row">Separate movie and voice volume</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+        </tbody>
+      </table>
+      <p>When the presenter shares from the desktop app, viewers on desktop or web can press Space to pause or resume a compatible player with permission. When sharing from the browser, the presenter controls playback in the film tab.</p>
+      <p>For rewind and skip ahead, the presenter needs the macOS or Windows app and a shared Chrome window with the video in focus.</p>
+      <details>
+        <summary>Can we watch a movie together for free?</summary>
+        <p>Yes. Room Tone is free for two to five people. Bring a movie you can share. Access to the film may cost extra.</p>
+      </details>
+      <details>
+        <summary>Does everyone need an account?</summary>
+        <p>No. Open the private invite in Room Tone, enter your name and join. You can listen with your camera and microphone off.</p>
+      </details>
+      <details>
+        <summary>Can I pause the movie from my own computer?</summary>
+        <p>Yes. Ask the person sharing from the desktop app to allow playback control. With Room Tone in focus, press Space to pause or resume the shared movie.</p>
+      </details>
+    </section>
   </main>
+  <footer>
+    <div class="wrap bar">
+      <a class="brand" href="/"><img src="/logo.png" width="38" height="38" alt="">Room Tone</a>
+      <nav aria-label="Footer">
+        <a href="/#guides">Guides</a>
+        <a href="https://github.com/mrizyver/stream-app">Source code</a>
+      </nav>
+    </div>
+  </footer>
 </body>
 </html>

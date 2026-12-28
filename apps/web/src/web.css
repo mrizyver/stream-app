@@ -1,0 +1,44 @@
+.desktop-invite { color: var(--accent); text-align: center; text-underline-offset: .2em }
+dialog {
+  max-width: min(440px, 94vw);
+  border: 1px solid var(--line);
+  padding: 22px;
+  border-radius: 16px;
+  background: #191e25;
+  color: inherit;
+}
+dialog::backdrop { background: #070a10ab }
+dialog p { color: #c6cfdb; margin: 0 0 18px }
+dialog .heading { margin-bottom: 8px }
+dialog .actions { display: flex; gap: 8px; flex-wrap: wrap }
+.actions button, .action { width: auto; padding: 0 14px }
+dialog .danger { background: #ca4e48; color: white }
+.copied {
+  position: fixed;
+  bottom: 76px;
+  left: 16px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #232933;
+  border-radius: 8px;
+}
+.output-choice > .row { flex: 1; min-width: 0 }
+.output-choice > .row > select { min-width: 0 }
+.device-menu[popover], .audio-menu[popover] { inset: auto auto 70px 50%; translate: -50% 0 }
+@supports (position-area: top) {
+  .device-menu[popover], .audio-menu[popover] { inset: auto; translate: none }
+}
+@media (max-width: 760px) {
+  form { grid-template-columns: minmax(0, 1fr); margin: 16px auto }
+  .call-bar { grid-template-columns: 1fr auto; height: auto; row-gap: 4px; padding: 6px 0 }
+  .controls { grid-column: 1 / -1; grid-row: 2; justify-content: center; flex-wrap: wrap; gap: 4px }
+  .call-content { position: relative }
+  aside { position: absolute; inset: 0 0 0 auto; max-width: 100%; z-index: 3 }
+  .device-menu[popover], .audio-menu[popover] { inset: auto auto 100px 50%; translate: -50% 0 }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important }
+}

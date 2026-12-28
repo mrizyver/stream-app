@@ -1,0 +1,63 @@
+name: Call performance and recovery
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [call-performance, call-recovery-checks, call-freeze-checks, call-freeze-soak, call-macos-soak]
+
+permissions:
+  contents: read
+
+jobs:
+  call:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.ref_name == 'call-macos-soak' && '["macos-15"]' || '["macos-15","windows-11-arm"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+          architecture: arm64
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Check signaling recovery, camera fallback, playback and PiP
+        run: npm run e2e -- tests/bandwidth.spec.ts tests/remote-playback.spec.ts tests/layout.spec.ts -g "signaling reconnect|one-sided departure|presenter camera remains|viewer camera probes|playback control starts|only the presenter|picture-in-picture controls|layouts focus" --reporter=list,github
+      - name: Measure two muted Electron clients with a moving 1080p30 share and both cameras
+        if: always()
+        env:
+          ROOMTONE_PERFORMANCE_SECONDS: ${{ endsWith(github.ref_name, '-checks') && '120' || '7200' }}
+          ROOMTONE_TEST: '1'
+        run: npm run e2e -- tests/bandwidth.spec.ts -g "sustained 1080p30" --reporter=list,github
+      - name: Report decoded frames and camera pauses
+        if: always()
+        run: >-
+          node --input-type=module -e "
+          import {readFileSync,globSync} from 'node:fs';
+          for(const file of globSync('test-results/**/summary.json')){
+            const result=JSON.parse(readFileSync(file,'utf8'));
+            for(const feed of result.results) console.log('::notice::'+feed.feed+' '+feed.meanFps+' fps, missing '+feed.missingMs+' ms, freeze '+feed.freezeMs+' ms, longest decode stall '+feed.longestStallMs+' ms, rendered '+feed.rendered+' frames, longest render gap '+feed.longestRenderGapMs+' ms');
+            for(const feed of result.results) console.log('::notice::'+feed.feed+' paused '+feed.pausedMs+' ms, missing while planned '+feed.missingWhilePlannedMs+' ms, missing events '+feed.missingEvents+', longest absence '+feed.longestMissingMs+' ms, 500 ms gaps '+feed.renderGaps+', plan duration by height '+JSON.stringify(feed.planMs));
+            console.log('::notice::'+result.samples+' samples, CPU limited '+result.cpuLimitedSamples+', bandwidth limited '+result.bandwidthLimitedSamples+', disconnected '+result.disconnectedSamples+', hidden '+result.hiddenSamples);
+            const share=result.results[0];
+            console.log('::notice::'+result.seconds+' seconds, '+share.codec+' '+share.encoder+', captured '+share.captured+', encoded '+share.encoded+', sent '+share.sent+', received '+share.received+', decoded '+share.frames+', lost '+share.lost+', dropped '+share.dropped);
+            console.log('::notice::'+share.freezeCount+' freezes, '+share.interruptions+' presentation gaps over 180 ms, '+share.renderGaps+' over 500 ms, longest confirmed '+share.longestConfirmedGapMs+' ms, p05 '+share.p05Fps+' fps, '+JSON.stringify(share.heights));
+            console.log('::notice::Mean encode '+share.meanEncodeMs+' ms, send '+share.averageSendMs+' ms, buffer '+share.bufferMs+' ms, decode '+share.meanDecodeMs+' ms, paired A/V timestamp p95 '+share.offsetP95Ms+' ms ('+share.offsetSamples+' samples)');
+            console.log('::notice::Worst share intervals '+JSON.stringify(share.worst));
+            console.log('::notice::1080p time '+share.fullResolutionMs+' ms, samples below 70% of target input '+share.inputLimited+', sender '+share.encoderLimited+', delivery '+share.deliveryLimited);
+          }"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            test-results/**/samples.jsonl
+            test-results/**/summary.json
+          retention-days: 7
+          if-no-files-found: warn

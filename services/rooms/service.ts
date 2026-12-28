@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk'
 import { signalHub } from './signal.js'
+import {invitationMarkup, invitationScript, invitationStyles} from '../../packages/roomtone-call/invitation-page.js'
 
 export interface Credentials {
   url?: string
@@ -293,21 +294,21 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store',
           'Referrer-Policy': 'no-referrer',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
         }
-        return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Roomtone invitation</title>
-          <main><h1>Roomtone invitation</h1><p id="status">Open this invitation in Roomtone.</p>
-          <a hidden id="open">Open Roomtone</a><p>Or paste this link into the desktop app.</p></main>
-          <script src="/join.js"></script></html>`, { headers })
+        return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>Roomtone invitation</title><link rel="stylesheet" href="/join.css"></head>
+          <body><main class="invitation">${invitationMarkup}</main>
+          <script src="/join.js"></script></body></html>`, { headers })
+      }
+      if (request.method === 'GET' && request.url === '/join.css') {
+        const headers = {'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'no-store'}
+        return new Response('body { margin: 0; background: #101318 } ' + invitationStyles, { headers })
       }
       if (request.method === 'GET' && request.url === '/join.js') {
         const headers = {'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store'}
-        return new Response(`const code = location.hash.slice(1)
-          if (/^[A-Za-z0-9_-]{32}$/.test(code)) {
-            const link = document.getElementById('open')
-            link.href = 'roomtone://join/' + code
-            link.hidden = false
-          } else document.getElementById('status').textContent = 'Invalid invitation.'`, { headers })
+        return new Response(invitationScript, { headers })
       }
       if (request.method !== 'POST') throw new RequestError(405, 'Use POST')
       limit(request.peer)

@@ -6,6 +6,9 @@ electronDist: node_modules/electron/dist
 files:
   - dist/**
   - package.json
+extraResources:
+  - from: LICENSE
+    to: LICENSE
 protocols:
   - name: Roomtone invitation
     schemes: [roomtone]

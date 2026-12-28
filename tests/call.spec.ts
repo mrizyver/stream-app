@@ -20,8 +20,9 @@ declare global {
   }
 }
 
-async function openClient(profile: string, invite?: string) {
+async function openClient(profile: string, invite?: string, windows = process.env.ROOMTONE_TEST_WINDOWS) {
   const env: Record<string, string> = {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'}
+  if (windows) env.ROOMTONE_TEST_WINDOWS = windows
   if ('NO_COLOR' in env) delete env.FORCE_COLOR
   const client = await electron.launch({
     args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
@@ -59,13 +60,20 @@ test('preferences survive restart and fall back without overwriting a disconnect
     client = await openClient(profile)
     const first = await client.firstWindow()
     await first.getByLabel('Your name').fill('Alex')
+    if (!process.env.ROOMTONE_TEST_WINDOWS && process.env.ROOMTONE_BROWSER_TEST !== '1') {
+      expect(await client.evaluate(({BrowserWindow}) => {
+        const win = BrowserWindow.getAllWindows()[0]
+        return {visible: win.isVisible(), focused: win.isFocused(), throttled: win.webContents.getBackgroundThrottling()}
+      })).toEqual({visible: false, focused: false, throttled: false})
+    }
     await first.getByLabel('Your name').blur()
+    await expect(first.locator('.preview-frame .initial')).toHaveText('A')
     const output = first.getByLabel('Output', {exact: true})
     const button = first.getByRole('button', {name: 'Preview camera', exact: true})
     await first.getByLabel('Preview camera device').press('Tab')
     await expect(button).toBeFocused()
     expect(await button.evaluate(el => getComputedStyle(el, '::after').content)).toBe('"Preview camera"')
-    expect(await first.locator('button').allTextContents()).toEqual(['Join room', 'Create a room', '', '', ''])
+    expect((await first.locator('button').allTextContents()).filter(Boolean)).toEqual(['Join room', 'Create a room'])
     // Let the initial enumeration finish before replacing the list with simulated outputs.
     await expect(first.getByLabel('Preview camera device').locator('option').first()).not.toHaveText('Default camera')
     await first.evaluate(() => {
@@ -136,7 +144,13 @@ test('permission retry and canceled preview allow both active devices to carry i
     await button('Preview camera').click()
     await expect(page.getByRole('alert')).toHaveText('Camera permission denied')
     await expect(page.locator('video')).toHaveCount(0)
-    if (process.platform !== 'linux') await expect(button('Open Settings')).toBeVisible()
+    if (process.platform !== 'linux') {
+      await button('Open Settings').click()
+      const dialog = page.getByRole('dialog', {name: 'Camera'})
+      await expect(dialog).toBeVisible()
+      await button('Close').click()
+      await expect(dialog).toHaveCount(0)
+    }
     await button('Dismiss').click()
     await page.evaluate(() => {
       const devices = navigator.mediaDevices
@@ -531,7 +545,7 @@ test('silent room with independent mixes, recovery and five participants', async
   async function launch(name: string, invite?: string, preview = false) {
     const profile = await mkdtemp(join(tmpdir(), 'roomtone-'))
     profiles.push(profile)
-    const client = await openClient(profile, invite)
+    const client = await openClient(profile, invite, process.env.ROOMTONE_TEST_WINDOWS ?? 'inactive')
     clients.push(client)
     const page = await client.firstWindow({timeout: 10000})
     page.setDefaultTimeout(10000)
@@ -705,7 +719,7 @@ test('silent room with independent mixes, recovery and five participants', async
     await expectSources(first, 2)
     await expect(first.locator('video')).toHaveCount(0)
     await signal(first, 'Mic A', 0)
-    await openTileAudio(sender, 'You')
+    await panel(sender, 'Audio devices')
     await sending(sender, 'Mic A').getByRole('slider').fill('50')
     await expect.poll(async () => (await readings(first)).find(item => item.label === 'Mic A')?.rms ?? 0)
       .toBeGreaterThan(0.04)

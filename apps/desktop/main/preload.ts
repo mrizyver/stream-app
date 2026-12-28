@@ -18,6 +18,7 @@ const bridge:Bridge={
   onPipEvent:fn=>listen('pip-event',fn),
   onPipMedia:fn=>listen('pip-media',fn),
   playPause:()=>invoke('play-pause'),
+  seek:direction=>invoke('seek',direction),
   requestPlaybackAccess:()=>invoke('playback-access'),
   request:(route,data)=>invoke('rooms',route,data),
   copyInvite:link=>invoke('copy-invite',link),
@@ -25,6 +26,8 @@ const bridge:Bridge={
   exportLogs:()=>invoke('export-logs'),
   logEvent:(event,detail)=>{void invoke('log-event',event,detail).catch(()=>{})},
   requestAccess:kind=>invoke('request-access',kind),
+  requestScreenAccess:()=>invoke('request-screen-access'),
+  permissionStatus:()=>invoke('permission-status'),
   openSettings:kind=>invoke('open-settings',kind),
   listApps:()=>invoke('apps'),
   screens:()=>invoke('screens'),
@@ -38,8 +41,11 @@ const bridge:Bridge={
   onInvite:fn=>listen('invite',fn),
   initialInvite:()=>invoke('initial-invite'),
   platform:process.platform,
+  version:process.argv.find(arg=>arg.startsWith('--roomtone-version='))?.split('=')[1] ?? '',
+  debug:process.argv.includes('--roomtone-debug'),
   testMode:process.argv.includes('--roomtone-test'),
   tabAudio:process.argv.includes('--roomtone-tab-audio'),
+  testWebOrigin:process.argv.find(arg=>arg.startsWith('--test-web-origin='))?.slice(18),
   inviteOrigin:process.argv.find(arg => arg.startsWith('--invite-origin='))?.slice(16) ?? ''
 }
 contextBridge.exposeInMainWorld('desktop',bridge)

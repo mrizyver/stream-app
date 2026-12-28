@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client'
 import {Call} from './session'
 import {parseInvite, supportsStreamAudio, type Device, type JoinReply, type RoomReply} from './contracts'
 import {DevicePreview, type PreviewInputs} from './preview'
+import {PreviewVersion} from '../../../packages/roomtone-call/preview-version'
 import {defaultDevice, deviceName, deviceChoices, selectedInput} from './devices'
 import {describeError, ErrorBar, type Problem} from './errors'
 import {availableChoice, layouts, Preferences, type Layout} from './preferences'
@@ -13,8 +14,10 @@ import {AudioLines, Check, ChevronUp, Copy, DoorOpen, Grid2X2, LayoutPanelTop, M
 import {Stage, useSpeakers} from './stage'
 import {FloatingPip, PipControl} from './floating-pip'
 import {SharePicker} from './share-picker'
-import {Outputs} from './audio-controls'
+import {MicrophoneGain, Outputs} from './audio-controls'
 import {Diagnostics} from './diagnostics'
+import {LobbySettings, PermissionButtons, PermissionProvider} from './permissions'
+import {usePermissions} from './permissions-context'
 import './style.css'
 
 const desktop = window.desktop
@@ -28,6 +31,12 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
   inviteButtons: React.ReactNode; hostButtons: React.ReactNode
 }) {
   const [settings, setSettings] = useState(false)
+  const {ask, refresh} = usePermissions()
+  useEffect(() => {
+    call.requestPlayback = () => ask('accessibility')
+    return () => { call.requestPlayback = undefined }
+  }, [call, ask])
+  const [fullId, setFullId] = useState('')
   const [picker, setPicker] = useState(false)
   const closePicker = useCallback(() => setPicker(false), [])
   const [busy, setBusy] = useState(false)
@@ -61,9 +70,12 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
     if (busy || media[kind] === enabled) return
     if (kind === 'camera') {
       if (camera) call.remove(camera.source.id)
-      else void run(() => call.add('camera', cam))
+      else void run(async () => {
+        if (await ask('camera')) await call.add('camera', cam)
+      })
     } else {
       void run(async () => {
+        if (!mics.length && !await ask('microphone')) return
         if (mics.length || call.microphonesMuted) await call.muteMicrophones()
         if (!mics.length) await call.add('mic', mic)
       })
@@ -80,9 +92,47 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
     await call.setVideoSettings({...call.videoSettings, ...changes})
   })
 
+  const deviceControls = <>
+    <div className="device-pair">
+      <DeviceButton kind="camera" active={media.camera} disabled={busy} setMedia={setMedia}/>
+      <IconButton className="device-arrow" icon={ChevronUp} label="Camera devices" tip="Cameras" popoverTarget="camera-devices"/>
+      <div popover="auto" className="device-menu" id="camera-devices">
+        <label>Camera
+          <select value={camera?.input?.slice(7) ?? cam.id} disabled={busy} onChange={event => changeDevice('camera', event.target.value)}>
+            {cameras.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+    <div className="device-pair">
+      <DeviceButton kind="mic" active={media.mic} available={!!mics.length} disabled={busy} setMedia={setMedia}
+        meter={mics[0]?.muted ? undefined : mics[0]?.audio?.meter}/>
+      <IconButton className="device-arrow" icon={ChevronUp} label="Audio devices" tip="Audio devices" popoverTarget="audio-devices"/>
+      <div popover="auto" className="device-menu" id="audio-devices">
+        <label>Microphone
+          <select value={mics[0]?.input?.slice(4) ?? mic.id} disabled={busy} onChange={event => changeDevice('mic', event.target.value)}>
+            {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+        {mics.map(item => <MicrophoneGain key={item.source.id} call={call} id={item.source.id}/>)}
+        <div className="output-choice">
+          <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
+            change={id => call.chooseOutput(id)}/></label>
+          <IconButton icon={call.speakersMuted ? VolumeX : soundIcon(1)}
+            tip={call.speakersMuted ? 'Sound on' : 'Sound off'}
+            label={call.speakersMuted ? 'Turn sound on' : 'Turn sound off'}
+            aria-pressed={!call.speakersMuted} onClick={() => call.toggleSpeakers()}/>
+        </div>
+        {desktop.testMode && mics.length > 0 && <IconButton icon={MicOff} label="Turn microphones off" tip="Mics off" disabled={busy}
+          onClick={() => mics.forEach(item => call.remove(item.source.id))}/>}
+      </div>
+    </div>
+  </>
+
   return <div className="workspace">
     <div className="call-content">
-      <Stage call={call} layout={layout} speakers={speakers} outputs={outputs} media={media} setMedia={setMedia}/>
+      <Stage call={call} layout={layout} speakers={speakers} outputs={outputs}
+        fullId={fullId} setFullId={setFullId} deviceControls={deviceControls}/>
       <aside hidden={!settings} aria-label="Call settings" id="call-panel">
         <div className="heading">
           <h2>Call settings</h2>
@@ -120,6 +170,7 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
         </fieldset>
         {hostButtons && <section className="row"><h3>Room</h3>{hostButtons}</section>}
         <Diagnostics report={report}/>
+        <PermissionButtons/>
       </aside>
     </div>
     <div className="call-bar">
@@ -128,50 +179,22 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
         {inviteButtons}
       </div>
       <div className="controls" role="group" aria-label="Call controls">
-        <div className="device-pair">
-          <DeviceButton kind="camera" active={media.camera} disabled={busy} setMedia={setMedia}/>
-          <IconButton className="device-arrow" icon={ChevronUp} label="Camera devices" tip="Cameras" popoverTarget="camera-devices"/>
-          <div popover="auto" className="device-menu" id="camera-devices">
-            <label>Camera
-              <select value={camera?.input?.slice(7) ?? cam.id} disabled={busy} onChange={event => changeDevice('camera', event.target.value)}>
-                {cameras.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-          </div>
-        </div>
-        <div className="device-pair">
-          <DeviceButton kind="mic" active={media.mic} available={!!mics.length} disabled={busy} setMedia={setMedia}
-            meter={mics[0]?.muted ? undefined : mics[0]?.audio?.meter}/>
-          <IconButton className="device-arrow" icon={ChevronUp} label="Audio devices" tip="Audio devices" popoverTarget="audio-devices"/>
-          <div popover="auto" className="device-menu" id="audio-devices">
-            <label>Microphone
-              <select value={mics[0]?.input?.slice(4) ?? mic.id} disabled={busy} onChange={event => changeDevice('mic', event.target.value)}>
-                {inputs.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <div className="output-choice">
-              <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={call.output}
-                change={id => call.chooseOutput(id)}/></label>
-              <IconButton icon={call.speakersMuted ? VolumeX : soundIcon(1)}
-                tip={call.speakersMuted ? 'Sound on' : 'Sound off'}
-                label={call.speakersMuted ? 'Turn sound on' : 'Turn sound off'}
-                aria-pressed={!call.speakersMuted} onClick={() => call.toggleSpeakers()}/>
-            </div>
-            {desktop.testMode && mics.length > 0 && <IconButton icon={MicOff} label="Turn microphones off" tip="Mics off" disabled={busy}
-              onClick={() => mics.forEach(item => call.remove(item.source.id))}/>}
-          </div>
-        </div>
+        {!fullId && deviceControls}
         <IconButton icon={share ? Square : MonitorUp} label={share ? 'Stop sharing' : 'Share screen'}
           aria-pressed={!!share} disabled={busy} onClick={() => {
             if (share) call.remove(share.source.id)
-            else setPicker(true)
+            else void run(async () => {
+              if (await ask('screen')) setPicker(true)
+            })
           }}/>
         {streamSound && <IconButton icon={soundIcon(streamSound.muted ? 0 : streamSound.audio!.gain.gain.value)}
           meter={streamSound.muted ? undefined : streamSound.audio?.meter}
           label={streamSound.muted ? 'Unmute stream sound' : 'Mute stream sound'}
           tip={streamSound.muted ? 'Unmute stream' : 'Mute stream'}
           aria-pressed={!streamSound.muted} disabled={busy || !streamSound.publication || !supportsStreamAudio(desktop)}
-          onClick={() => run(() => call.mute(streamSound.source.id))}/>}
+          onClick={() => run(async () => {
+            if (!streamSound.muted || await ask('audio')) await call.mute(streamSound.source.id)
+          })}/>}
         {share && <PipControl key={share.source.id} call={call} lastSpeaker={speakers.last} media={media} setMedia={setMedia}/>}
         <IconButton icon={DoorOpen} label="Leave" className="leave" aria-haspopup="dialog"
           onClick={() => leave.current?.showModal()}/>
@@ -186,7 +209,10 @@ function CallView({call, devices, outputs, defaultOutput, report, inviteButtons,
             aria-pressed={option === layout} onClick={() => chooseLayout(option)}/>)}
         </div>
         <IconButton icon={Settings} label="Call settings" tip="Settings" aria-controls="call-panel"
-          aria-expanded={settings} onClick={() => setSettings(!settings)}/>
+          aria-expanded={settings} onClick={() => {
+            if (!settings) refresh()
+            setSettings(!settings)
+          }}/>
       </div>
     </div>
     <dialog ref={leave} className="leave-confirmation" aria-labelledby="leave-title">
@@ -270,7 +296,7 @@ function App() {
     try {
       await Promise.all([...previews.values()].map(preview => preview.ready))
       const room = create ? await desktop.request<RoomReply>('rooms', {transport: 'p2p'}) : undefined
-      const code = room?.invite ?? parseInvite(invite, desktop.inviteOrigin)
+      const code = room?.invite ?? parseInvite(invite, desktop.inviteOrigin, desktop.testWebOrigin)
       const request = {transport: 'p2p', name, invite: code, retryKey: crypto.randomUUID()}
       const reply = await desktop.request<JoinReply>('join', request).catch(error => {
         if (!/fetch failed|timed out|timeout|network error/i.test(String(error))) throw error
@@ -294,9 +320,11 @@ function App() {
       report(error)
     } finally { setBusy(false) }
   }
-  return <>
-    {!call && <header><div className="brand"><i/>Roomtone</div></header>}
-    <ErrorBar errors={errors} report={report}/>
+  return <PermissionProvider onGranted={kind => {
+    if (kind === 'accessibility' && call?.pendingPlaybackRetry) void call.enablePlayback(call.pendingPlaybackRetry)
+  }}>
+    {!call && <header><div className="brand"><i/>Roomtone</div><LobbySettings/></header>}
+    <ErrorBar errors={errors}/>
     {!call ? <form onSubmit={event => {event.preventDefault(); void join(false)}}>
       <div className="setup">
       <h1>Join a call</h1>
@@ -315,6 +343,7 @@ function App() {
       </div>
       <DevicePreview devices={devices} output={output} preferences={preferences} choose={choose}
         inputs={previews} busy={busy} onError={report}/>
+      <PreviewVersion version={desktop.version} debug={desktop.debug}/>
     </form> : <CallView call={call} choose={choose} devices={devices} outputs={outputs} defaultOutput={defaultOutput} report={report}
       inviteButtons={
         <IconButton icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy invite'} tip="Copy invite"
@@ -326,7 +355,7 @@ function App() {
         <IconButton icon={PhoneOff} label="End room" className="danger"
           onClick={() => desktop.request('end', {hostKey: host}).then(() => call.close()).catch(error => call.fail(error))}/>
       </>}/>}
-  </>
+  </PermissionProvider>
 }
 const floating = new URLSearchParams(location.search).get('pip') === '1'
 createRoot(document.getElementById('root')!).render(floating ? <FloatingPip/> : <App/>)

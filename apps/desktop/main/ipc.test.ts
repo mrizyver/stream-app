@@ -16,7 +16,7 @@ const app = Object.assign(new EventEmitter(), {
   requestSingleInstanceLock: () => true,
 })
 const win = Object.assign(new EventEmitter(), {
-  webContents: contents, loadURL: vi.fn(), isDestroyed: () => false, focus: vi.fn(),
+  webContents: contents, loadURL: vi.fn(), isDestroyed: () => false, focus: vi.fn(), isFocused: vi.fn(),
 })
 const sender = {sender: contents, senderFrame: frame}
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
@@ -58,6 +58,7 @@ beforeAll(async () => {
 })
 
 beforeEach(() => {
+  win.isFocused.mockReturnValue(false)
   contents.send.mockClear()
   writeText.mockClear()
   spawn.mockReset()
@@ -119,6 +120,20 @@ it('accepts only a trusted, argument-free Play/Pause request and runs one fixed 
   expect(execFile).toHaveBeenCalledTimes(2)
 })
 
+it('checks playback status without invoking a permission prompt or media command', async () => {
+  const status = handlers.get('permission-status')!
+  expect(await status({...sender, senderFrame: null})).toMatchObject({ok: false})
+  expect(await status(sender, 'play-pause')).toMatchObject({ok: false})
+  expect(execFile).not.toHaveBeenCalled()
+  if (process.platform === 'darwin') {
+    execFile.mockImplementationOnce((_file, _args, _options, callback) => callback(null, {stdout: 'granted\n'}))
+    expect(await bridge.permissionStatus()).toMatchObject({accessibility: 'granted', audio: 'unknown'})
+    expect(execFile.mock.calls.map(call => call[1])).toEqual([['playback-status']])
+    execFile.mockImplementationOnce((_file, _args, _options, callback) => callback({code: 'ENOENT'}))
+    expect(await bridge.permissionStatus()).toMatchObject({accessibility: 'unknown'})
+  }
+})
+
 it('requests playback access separately from the media command and rejects unexpected arguments', async () => {
   const access = handlers.get('playback-access')!
   expect(await access(sender, 'play-pause')).toMatchObject({ok: false})
@@ -136,7 +151,8 @@ it('requests playback access separately from the media command and rejects unexp
 
 it('only copies canonical invitations and passes an IPC failure back through the preload', async () => {
   const code = 'a'.repeat(32)
-  const valid = ['roomtone://join/' + code, 'https://call.example/join#' + code]
+  const valid = ['roomtone://join/' + code, 'https://call.example/join#' + code,
+    'https://roomtone-web-9eu.pages.dev/join#' + code]
   for (const link of valid) await bridge.copyInvite(link)
   for (const link of [code, ' ' + valid[0], valid[0] + '?extra', 'https://other.example/join#' + code]) {
     await expect(bridge.copyInvite(link)).rejects.toThrow(/Invalid|invitation/)
@@ -214,6 +230,40 @@ it('serves a selected screen once and rejects audio and untrusted frames', async
   display(request, respond)
   display(request, respond)
   expect(respond.mock.calls).toEqual([[null], [null], [null], [{video: screen}], [null]])
+})
+
+it('binds arrows to the captured window, rejecting extra arguments, changed tabs and Roomtone focus', async () => {
+  const seek = handlers.get('seek')!
+  expect(await seek({...sender, senderFrame: null}, 'forward')).toMatchObject({ok: false})
+  expect(await seek(sender, 'forward', '123')).toMatchObject({ok: false})
+  expect(await seek(sender, 'ArrowRight')).toMatchObject({ok: false})
+  const window = {...screen, id: 'window:472:0', name: 'Film - Google Chrome'}
+  getSources.mockResolvedValue([window])
+  await bridge.screens()
+  await bridge.selectScreen(window.id)
+  await expect(bridge.seek('forward')).resolves.toBe('unavailable')
+  permissions.setDisplayMediaRequestHandler.mock.calls[0][0]!({
+    frame: frame as Electron.WebFrameMain, securityOrigin: origin, videoRequested: true, audioRequested: false, userGesture: true,
+  }, vi.fn())
+  win.isFocused.mockReturnValue(true)
+  await expect(bridge.seek('backward')).resolves.toBe('unavailable')
+  win.isFocused.mockReturnValue(false)
+  if (process.platform === 'win32') {
+    execFile.mockImplementationOnce((_file, _args, _options, callback) => callback({stderr: 'No active player'}))
+    await expect(bridge.requestPlaybackAccess()).resolves.toBe('seek-only')
+    execFile.mockClear()
+  }
+  getSources.mockResolvedValueOnce([{...window, name: 'Other tab'}])
+  await expect(bridge.seek('forward')).resolves.toBe('unavailable')
+  expect(execFile).not.toHaveBeenCalled()
+  execFile.mockImplementation((_file, _args, _options, callback) => callback(null, {stdout: 'sent\n', stderr: ''}))
+  if (process.platform !== 'linux') {
+    await expect(bridge.seek('backward')).resolves.toBe('sent')
+    await expect(bridge.seek('forward')).resolves.toBe('sent')
+    expect(execFile.mock.calls.map(call => call[1])).toEqual([['seek', 'backward', '472'], ['seek', 'forward', '472']])
+  }
+  await bridge.endScreen()
+  await expect(bridge.seek('forward')).resolves.toBe('unavailable')
 })
 
 it('uses the native system tap with the main process as the exclusion root', async () => {

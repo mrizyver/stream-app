@@ -1,18 +1,19 @@
-import {test as base, expect, _electron as electron, type ElectronApplication, type Page} from '@playwright/test'
+import {test as base, expect, _electron as electron, type ElectronApplication, type Page, type Locator} from '@playwright/test'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {startTabAudio} from '../apps/desktop/main/tab-audio'
+import pkg from '../package.json' with {type: 'json'}
 
-const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
-type OpenClient = (name: string, invite?: string) => Promise<{client: ElectronApplication; page: Page}>
+const button = (page: Page | Locator, name: string) => page.getByRole('button', {name, exact: true})
+type OpenClient = (name: string, invite?: string, preview?: boolean) => Promise<{client: ElectronApplication; page: Page}>
 
 const test = base.extend<{openClient: OpenClient}>({
   openClient: async ({}, use) => {
     const root = await mkdtemp(join(tmpdir(), 'roomtone-layout-'))
     const clients: ElectronApplication[] = []
     try {
-      await use(async (name, invite) => {
+      await use(async (name, invite, preview) => {
         const client = await electron.launch({
           args: ['.', '--user-data-dir=' + join(root, name), '--mute-audio', '--use-fake-device-for-media-stream',
             ...(invite ? [invite] : [])],
@@ -25,6 +26,7 @@ const test = base.extend<{openClient: OpenClient}>({
           BrowserWindow.getAllWindows()[0].webContents.isAudioMuted())).toBe(true)
         await page.getByLabel('Your name').fill(name)
         await page.getByLabel('Your name').blur()
+        if (preview) return {client, page}
         await button(page, invite ? 'Join room' : 'Create a room').click()
         await page.waitForFunction(() => window.testInvite)
         return {client, page}
@@ -34,6 +36,92 @@ const test = base.extend<{openClient: OpenClient}>({
       await rm(root, {recursive: true, force: true, maxRetries: 3})
     }
   },
+})
+
+test('permission walkthrough is optional, sequential and available again in settings', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin' && process.platform !== 'win32', 'Desktop permission walkthrough')
+  const {page, client} = await openClient('Alex', undefined, true)
+  await page.setViewportSize({width: 850, height: 580})
+  await client.evaluate(({ipcMain}) => {
+    ipcMain.removeHandler('permission-status')
+    const mac = process.platform === 'darwin'
+    let camera = 'denied'
+    ipcMain.handle('permission-status', () => ({ok: true, value: {
+      microphone: 'not-determined', camera, screen: mac ? 'not-determined' : 'not-required',
+      audio: mac ? 'unknown' : 'per-share', accessibility: mac ? 'not-determined' : 'not-required',
+    }}))
+    ipcMain.removeHandler('open-settings')
+    ipcMain.handle('open-settings', (_, kind) => {
+      if (kind === 'camera') camera = 'granted'
+      return {ok: true}
+    })
+  })
+  await page.evaluate(() => localStorage.setItem('roomtone:show-first-permissions', '1'))
+  await page.reload()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toHaveAccessibleName('Microphone')
+  await page.mouse.move(0, 0)
+  if (process.platform === 'darwin') {
+    await expect(dialog).toHaveScreenshot('permissions.png', {scale: 'css', animations: 'disabled'})
+  }
+  await expect(dialog).not.toContainText('All permissions are optional')
+  await expect(button(dialog, 'Open settings')).toHaveCount(1)
+  await button(dialog, 'Open settings').click()
+  await expect(dialog).toHaveAccessibleName('Microphone')
+  await button(dialog, 'Grant').click()
+  await expect(dialog).toHaveAccessibleName('Camera')
+  await expect(button(dialog, 'Open settings')).toBeVisible()
+  await expect(button(dialog, 'Open settings')).toHaveCount(1)
+  await expect(button(dialog, 'Grant')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveAccessibleName('Screen sharing')
+  await button(dialog, process.platform === 'darwin' ? 'Grant' : 'Continue').click()
+  await expect(dialog).toHaveAccessibleName('Shared audio')
+  await button(dialog, 'Skip').click()
+  await expect(dialog).toHaveAccessibleName('Playback control')
+  await button(dialog, 'Skip all').click()
+  await expect(dialog).toHaveCount(0)
+  await page.reload()
+  await button(page, 'Preview camera').click()
+  await expect(dialog).toHaveAccessibleName('Camera')
+  await button(dialog, 'Close').click()
+  await expect(page.locator('.preview-video')).toHaveCount(0)
+  await button(page, 'Preview settings').click()
+  await expect(button(page, 'Camera permission')).toHaveAccessibleDescription('Blocked')
+  await expect(button(page, 'Microphone permission')).toHaveAccessibleDescription('Not granted')
+  await expect(button(page, 'Shared audio permission')).toHaveAccessibleDescription(process.platform === 'darwin' ? 'Check settings' : 'Per share')
+  await button(page, 'Camera permission').click()
+  await expect(dialog).toHaveAccessibleName('Camera')
+  await button(dialog, 'Open settings').click()
+  await button(dialog, 'Done').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.preview-video')).toHaveCount(0)
+  await expect(page.getByRole('meter')).toHaveCount(0)
+  await button(page, 'Preview microphone').click()
+  await expect(page.getByRole('meter')).toBeVisible()
+  await button(page, 'Stop microphone').click()
+  await button(page, 'Create a room').click()
+  await button(page, 'Turn camera on').click()
+  await expect(button(page, 'Turn camera off')).toBeVisible()
+  await button(page, 'Turn camera off').click()
+  await button(page, 'Share screen').click()
+  const picker = page.getByRole('dialog', {name: 'Share screen'})
+  await expect(picker).toBeVisible()
+  await button(picker, 'Cancel').click()
+  await button(page, 'Call settings').click()
+  await expect(button(page, 'Camera permission')).toHaveAccessibleDescription('Granted')
+  await button(page, 'Playback control permission').click()
+  await expect(dialog).toHaveAccessibleName('Playback control')
+  await button(dialog, 'Close').click()
+  await expect(dialog).toHaveCount(0)
+})
+
+test('golden: desktop preview at minimum window size', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
+  const {page} = await openClient('Alex', undefined, true)
+  await page.setViewportSize({width: 850, height: 580})
+  await expect(page).toHaveScreenshot('desktop-preview.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('.preview-version')).toHaveText('v' + pkg.version)
 })
 
 test('golden: camera orientation and Windows tab audio guide', {tag: '@golden'}, async ({openClient}) => {
@@ -123,7 +211,7 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await expect(page.getByLabel('Output', {exact: true}).locator('option').first()).toHaveText('Studio Headphones • USB Audio Interface')
   await page.keyboard.press('Escape')
   const share = page.locator('figure[data-kind=share]')
-  await expect(button(page, 'Playback access required')).toBeVisible()
+  await expect(button(page, 'Play or pause')).toBeVisible()
   await expect(page.locator('figure[data-kind=person]')).toHaveCount(5)
   await expect(page.locator('video')).toHaveCount(2, {timeout: 15000})
   await expect(page.locator('figure[data-speaking=true]')).toHaveAttribute('aria-label', 'Alex', {timeout: 15000})
@@ -160,11 +248,15 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await freezeMedia()
   await page.mouse.move(0, 0)
   await share.focus()
-  await expect(button(page, 'Playback access required')).toHaveCSS('opacity', '1')
+  await expect(button(page, 'Play or pause')).toHaveCSS('opacity', '1')
+  await button(page, 'Play or pause').hover()
+  await expect(share.getByRole('tooltip')).toBeVisible()
   await expect(share).toHaveScreenshot('locked-playback.png', {scale: 'css', animations: 'disabled'})
   await button(host, 'Allow playback control for Eli').click()
   await host.keyboard.press('Escape')
   await expect(share.locator('[data-playback-control]')).toBeVisible()
+  await share.hover()
+  await expect(share).toHaveScreenshot('seek-controls.png', {scale: 'css', animations: 'disabled'})
   const screenshot = async (name: string) => {
     await page.mouse.move(0, 0)
     await freezeMedia()
@@ -189,7 +281,11 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await expect(page.locator('.speaker-pip')).toBeVisible()
   await button(page, 'Resize speaker').press('Shift+Equal')
   await share.focus()
+  await page.mouse.move(20, 200)
+  await expect(page.locator('.fullscreen-devices')).toHaveCSS('opacity', '1')
   await screenshot('fullscreen-speaker.png')
+  await page.locator('.speaker-pip').hover()
+  await expect(page.locator('.speaker-pip')).toHaveScreenshot('fullscreen-controls.png', {scale: 'css', animations: 'disabled'})
   await share.hover()
   await button(page, 'Exit fullscreen').click()
   await expect(page.locator('.speaker-pip')).toHaveCount(0)
@@ -226,6 +322,28 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await page.getByRole('radio', {name: 'Presentation'}).check()
   await expect(button(page, 'Start sharing')).toBeEnabled()
   await screenshot('screen-picker.png')
+})
+
+test('golden: microphone gain beside the microphone selector', {tag: '@golden'}, async ({openClient}) => {
+  test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
+  const {page} = await openClient('Alex')
+  await page.setViewportSize({width: 850, height: 580})
+  await button(page, 'Turn microphone on').click()
+  await expect(button(page, 'Mute microphones')).toBeVisible()
+  await page.addStyleTag({content: 'button[aria-label^="Test "] { display: none } .audio-activity { --level: .65 !important }'})
+  await button(page, 'Audio devices').click()
+  await page.mouse.move(0, 0)
+  await expect(button(page, 'Audio for Alex')).toHaveCount(0)
+  const gain = page.getByRole('slider', {name: 'Microphone level'})
+  await expect(gain).toHaveValue('100')
+  await expect(page.locator('#audio-devices')).toHaveScreenshot('microphone-gain.png', {scale: 'css', animations: 'disabled'})
+  await gain.fill('45')
+  await expect(page.locator('#audio-devices')).toContainText('45%')
+  await page.keyboard.press('Escape')
+  await button(page, 'Mute microphones').click()
+  await button(page, 'Audio devices').click()
+  await expect(gain).toHaveValue('45')
+  await expect(button(page, 'Unmute microphones')).toBeVisible()
 })
 
 test('golden: active microphone, stream and diagnostics', {tag: '@golden'}, async ({openClient}) => {
@@ -331,6 +449,9 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   const people = stage.locator('figure[data-kind=person]')
   await expect(stage).toHaveAttribute('data-layout', 'grid')
   await expect(people).toHaveCount(2)
+  const local = people.filter({hasText: 'Bea'})
+  await expect(local).toHaveAttribute('data-local', 'true')
+  await expect(local.locator('.initial')).toHaveText('B')
   await button(host, 'Test movie').click()
   await expect(stage).toHaveAttribute('data-layout', 'sidebar', {timeout: 15000})
   await expect(share).toBeVisible()
@@ -354,6 +475,49 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   const pip = stage.locator('.speaker-pip')
   await expect(pip.locator('figure[data-kind=person]')).toHaveCount(1)
   await expect(pip).toContainText('Alex')
+  await guest.mouse.move(0, 0)
+  const devices = share.getByRole('group', {name: 'Camera and microphone'})
+  await expect(pip.locator('.device-pair, .pip-actions')).toHaveCount(0)
+  await expect(devices).toHaveCSS('opacity', '1')
+  const bar = (await devices.boundingBox())!
+  const video = (await share.boundingBox())!
+  expect(bar.x + bar.width / 2).toBeCloseTo(video.x + video.width / 2, 0)
+  expect(bar.y + bar.height).toBeCloseTo(video.y + video.height - 20, 0)
+  await expect(devices).toHaveCSS('opacity', '0')
+  await guest.mouse.move(30, 200)
+  await expect(devices).toHaveCSS('opacity', '1')
+  // Follow the pointer into the control strip before the inactivity timer
+  // expires, even when a slow desktop is still transitioning to fullscreen.
+  await guest.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2)
+  await expect(devices).toHaveAttribute('data-active', 'false')
+  await expect(devices).toHaveCSS('opacity', '1')
+  await button(devices, 'Camera devices').click()
+  await expect(devices.getByRole('combobox', {name: 'Camera'})).toBeVisible()
+  await guest.keyboard.press('Escape')
+  await button(devices, 'Audio devices').click()
+  await expect(devices.getByRole('combobox', {name: 'Microphone'})).toBeVisible()
+  await guest.mouse.move(30, 200)
+  await expect(devices).toHaveAttribute('data-active', 'false')
+  await expect(devices).toHaveCSS('opacity', '1')
+  await guest.keyboard.press('Escape')
+  await guest.mouse.move(30, 230)
+  await button(devices, 'Turn camera on').click()
+  await expect(host.locator('figure[aria-label=Bea] video')).toBeVisible()
+  await button(devices, 'Turn microphone on').click()
+  await expect(button(devices, 'Mute microphones')).toBeEnabled()
+  await button(devices, 'Mute microphones').click()
+  await button(devices, 'Turn camera off').click()
+  await guest.mouse.move(0, 0)
+  await expect(button(pip, 'Close picture-in-picture')).toHaveCSS('opacity', '0')
+  await expect(button(pip, 'Resize speaker')).toHaveCSS('opacity', '0')
+  await pip.hover()
+  await expect(button(pip, 'Close picture-in-picture')).toHaveCSS('opacity', '1')
+  await expect(button(pip, 'Resize speaker')).toHaveCSS('opacity', '1')
+  const label = await pip.locator('figcaption').boundingBox()
+  const original = await pip.boundingBox()
+  expect(label!.y + label!.height).toBeCloseTo(original!.y + original!.height - 6, 0)
+  await button(pip, 'Resize speaker').click()
+  await expect.poll(async () => (await pip.boundingBox())!.width).toBeGreaterThan(original!.width)
   const width = (await pip.boundingBox())!.width
   await pip.getByRole('button', {name: 'Resize speaker'}).press('Shift+Equal')
   await expect.poll(async () => (await pip.boundingBox())!.width).toBeGreaterThan(width)
@@ -374,6 +538,18 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await guest.mouse.up()
   await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
   expect((await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
+  await pip.hover()
+  await button(pip, 'Close picture-in-picture').click()
+  await expect(pip).toHaveCount(0)
+  await expect(stage).toHaveAttribute('data-layout', 'fullscreen')
+  await share.hover()
+  await button(share, 'Exit fullscreen').click()
+  await expect(stage).toHaveAttribute('data-layout', 'sidebar')
+  await share.hover()
+  await button(share, 'Fullscreen').click()
+  await expect(pip).toBeVisible()
+  await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
+  await expect.poll(async () => (await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
 
   await button(host, 'Stop sharing').click()
   await expect(stage).toHaveAttribute('data-layout', 'grid')

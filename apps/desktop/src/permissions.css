@@ -1,0 +1,51 @@
+#preview-settings, .permission-dialog {
+  color: inherit;
+  background: #191e25;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 16px 70px #0006;
+}
+#preview-settings {
+  inset: 62px 20px auto auto;
+  margin: 0;
+  padding: 18px 18px 44px;
+  overflow: visible;
+}
+aside .permission-buttons { margin: 12px 0 0; padding: 12px 0 6px }
+.permission-buttons h3 { margin-bottom: 12px }
+.permission-buttons .row { gap: 10px; flex-wrap: wrap }
+.permission-indicator {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #191e25;
+  border-radius: 50%;
+  background: #526174;
+  color: white;
+}
+.permission-indicator[data-status="granted"] { color: #0c3020; background: #7de2a5 }
+.permission-indicator:is([data-status="denied"], [data-status="restricted"]) { color: #4a1813; background: #ff9a8b }
+.permission-indicator[data-status="not-determined"] { color: #382600; background: #ffd17a }
+.permission-indicator[data-status="not-required"] { background: #303741; color: #bbc5d2 }
+.permission-buttons button::after { left: 0; right: auto }
+.permission-buttons button:nth-last-child(-n+2)::after { left: auto; right: 0 }
+.permission-dialog {
+  width: min(440px, 92vw);
+  max-height: 92vh;
+  padding: 22px 24px 40px;
+}
+.permission-dialog::backdrop { background: #080b10b8 }
+.permission-dialog h2 { margin-right: auto; font-size: 20px; outline: none }
+.permission-dialog .row > svg { color: var(--accent) }
+.permission-dialog .row button { width: 34px; height: 34px }
+.permission-dialog .row button::after { top: 0; right: calc(100% + 8px); bottom: auto }
+.permission-dialog p { margin: 16px 0; overflow-wrap: anywhere }
+.permission-dialog p + p { color: #b6c0cd }
+.permission-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px }
+.permission-actions button[aria-label="Skip all"] { margin-right: auto }
+.permission-actions button[aria-label="Skip all"]::after { left: 0; right: auto }
+.permission-actions .primary { width: auto; min-width: 98px; padding: 0 16px }

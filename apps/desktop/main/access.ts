@@ -1,9 +1,29 @@
 import {app, desktopCapturer, shell, systemPreferences} from 'electron'
+import type {PermissionStates, PermissionStatus} from '../src/contracts'
 
 type Input = 'camera' | 'microphone'
 type Access = Input | 'audio' | 'screen'
 const mac = process.platform === 'darwin'
 const windows = process.platform === 'win32'
+
+export function mediaPermissions(testMode: boolean): PermissionStates {
+  function read(kind: Input | 'screen'): PermissionStatus {
+    if (testMode) return 'not-determined'
+    if (!mac && !windows) return 'unknown'
+    try {
+      return systemPreferences.getMediaAccessStatus(kind)
+    } catch {
+      return 'unknown'
+    }
+  }
+  return {
+    microphone: read('microphone'),
+    camera: read('camera'),
+    screen: windows ? 'not-required' : read('screen'),
+    audio: windows ? 'per-share' : 'unknown',
+    accessibility: windows ? 'not-required' : testMode ? 'not-determined' : 'unknown',
+  }
+}
 
 export function supportsWindowsLoopback(kernel: string) {
   // Windows 10 and 11 both report 10.0. Keep the Windows 10 tab workflow.
@@ -37,11 +57,28 @@ export async function openSettings(kind: Access | 'accessibility', testMode: boo
     kind === 'microphone' ? 'Microphone' : 'ScreenCapture'
   if (mac) {
     await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_' + section)
-  } else if (windows && (kind === 'camera' || kind === 'microphone')) {
-    await shell.openExternal(kind === 'camera' ? 'ms-settings:privacy-webcam' : 'ms-settings:privacy-microphone')
+  } else if (windows && kind !== 'accessibility') {
+    const page = {camera: 'privacy-webcam', microphone: 'privacy-microphone', screen: 'display', audio: 'sound'}
+    await shell.openExternal('ms-settings:' + page[kind])
   } else {
     throw Error('Open your system privacy settings to review capture permissions.')
   }
+}
+
+// Request recording permission without replacing the share picker’s pending selection.
+export async function requestScreenAccess(testMode: boolean) {
+  if (testMode || !mac) return
+  const status = systemPreferences.getMediaAccessStatus('screen')
+  if (status === 'granted') return
+  if (status !== 'denied' && status !== 'restricted') {
+    try {
+      await desktopCapturer.getSources({types: ['screen'], thumbnailSize: {width: 0, height: 0}})
+    } catch {
+      throw Error(accessHint('screen'))
+    }
+    if (systemPreferences.getMediaAccessStatus('screen') === 'granted') return
+  }
+  throw Error(accessHint('screen'))
 }
 
 export async function getScreens(testMode: boolean) {

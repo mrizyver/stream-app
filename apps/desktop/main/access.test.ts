@@ -37,6 +37,28 @@ it('keeps Windows 10 on tab audio and requires a recognized Windows 11 build for
   }
 })
 
+it('reads permission states without opening devices, requesting access or guessing audio consent', async () => {
+  const {mediaPermissions} = await loadAccess('darwin')
+  getMediaAccessStatus.mockReturnValueOnce('granted').mockReturnValueOnce('denied').mockReturnValueOnce('not-determined')
+  expect(mediaPermissions(false)).toEqual({
+    microphone: 'granted', camera: 'denied', screen: 'not-determined', audio: 'unknown', accessibility: 'unknown',
+  })
+  expect(getMediaAccessStatus.mock.calls).toEqual([['microphone'], ['camera'], ['screen']])
+  expect(askForMediaAccess).not.toHaveBeenCalled()
+  expect(getSources).not.toHaveBeenCalled()
+  expect(electron.shell.openExternal).not.toHaveBeenCalled()
+})
+
+it('distinguishes Windows desktop access from a per-share sound choice', async () => {
+  const {mediaPermissions} = await loadAccess('win32')
+  getMediaAccessStatus.mockReturnValueOnce('restricted').mockReturnValueOnce('unknown')
+  expect(mediaPermissions(false)).toEqual({
+    microphone: 'restricted', camera: 'unknown', screen: 'not-required', audio: 'per-share', accessibility: 'not-required',
+  })
+  expect(getMediaAccessStatus.mock.calls).toEqual([['microphone'], ['camera']])
+  expect(askForMediaAccess).not.toHaveBeenCalled()
+})
+
 it('requests only the selected macOS input and prompts only on first use', async () => {
   const {requestAccess} = await loadAccess('darwin')
   getMediaAccessStatus.mockReturnValueOnce('not-determined').mockReturnValue('granted')
@@ -68,10 +90,22 @@ it('checks Windows privacy settings without running a macOS prompt', async () =>
   expect(askForMediaAccess).not.toHaveBeenCalled()
   await openSettings('camera', false)
   await openSettings('microphone', false)
-  await expect(openSettings('screen', false)).rejects.toThrow(/system privacy settings/)
+  await openSettings('screen', false)
+  await openSettings('audio', false)
+  await expect(openSettings('accessibility', false)).rejects.toThrow(/system privacy settings/)
   expect(electron.shell.openExternal.mock.calls).toEqual([
     ['ms-settings:privacy-webcam'], ['ms-settings:privacy-microphone'],
+    ['ms-settings:display'], ['ms-settings:sound'],
   ])
+})
+
+it('checks screen recording without collecting thumbnails or prompting again after a denial', async () => {
+  const {requestScreenAccess} = await loadAccess('darwin')
+  getMediaAccessStatus.mockReturnValueOnce('not-determined').mockReturnValueOnce('granted').mockReturnValue('denied')
+  await requestScreenAccess(true)
+  await requestScreenAccess(false)
+  await expect(requestScreenAccess(false)).rejects.toThrow(/Screen & System Audio Recording/)
+  expect(getSources).toHaveBeenCalledExactlyOnceWith({types: ['screen'], thumbnailSize: {width: 0, height: 0}})
 })
 
 it('keeps test mode inert and rejects invalid settings targets even in test mode', async () => {

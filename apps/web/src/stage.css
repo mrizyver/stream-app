@@ -1,0 +1,64 @@
+.web-stage [data-kind="share"] > figcaption { max-width: calc(100% - 102px) }
+.web-stage [data-kind="person"] > figcaption { max-width: calc(100% - 24px) }
+.web-stage .speaker-pip > figure { pointer-events: auto }
+.web-stage .speaker-pip [data-kind="person"] > .tile-audio { top: 5px; right: 40px }
+.web-stage .speaker-pip .speaker-resize { z-index: 1 }
+.web-stage .speaker-pip .pip-close {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: #101318b3;
+}
+.web-stage .speaker-pip .pip-close svg { width: 16px; height: 16px }
+@media (hover: hover) {
+  .web-stage .speaker-pip:not(:hover, :focus-visible, :has(:focus-visible)) > :is(.pip-close, .speaker-resize) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.web-stage .fullscreen-audio {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  z-index: 4;
+}
+.web-stage .system-output { width: 100%; padding: 6px 9px; font-size: 13px }
+.web-stage .audio-menu select { width: 100% }
+
+@supports not (position-area: top) {
+  .web-stage .audio-menu { inset: 0; margin: auto; height: fit-content }
+}
+
+.web-preview {
+  height: 100vh;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 52px;
+  padding: 4px 4px 0;
+  background: var(--line);
+}
+.web-preview > figure { width: 100%; height: 100%; border-radius: 9px }
+.web-preview > figure > figcaption { max-width: calc(100% - 12px); bottom: 6px; left: 6px }
+.web-preview .pip-actions { display: flex; align-items: center; justify-content: center; gap: 8px }
+.web-preview .pip-actions button { width: 36px; height: 36px; border-radius: 50% }
+.web-preview .pip-actions button[aria-pressed=false] { color: #ffaba2; background: #372526f5; border-color: #5e3d40 }
+.web-preview .pip-actions button[aria-pressed=true] { color: #f5f8ff; background: #26303bf5; border-color: #526179 }
+.web-preview .pip-actions button::after { top: auto; bottom: calc(100% + 6px) }
+@container (height < 160px) {
+  .web-stage [data-kind="share"] > figcaption { max-width: calc(100% - 84px) }
+}
+@media (max-width: 640px) {
+  .web-stage[data-layout="sidebar"] {
+    grid-template-columns: repeat(calc(var(--tiles) - 1), minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr) clamp(76px, 24%, 142px);
+  }
+  .web-stage[data-layout="sidebar"] > [data-focus="true"] { grid-row: 1; grid-column: 1 / -1 }
+  .web-stage[data-layout="sidebar"] > figure:only-child { grid-row: 1 / -1 }
+}
+@media (prefers-reduced-motion: reduce) {
+  .web-stage figure > :is(button, figcaption) { transition: none }
+}
+
+.web-stage [data-local="false"] video, .web-preview [data-kind="person"] video { transform: none }

@@ -1,4 +1,4 @@
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
-  Content-Security-Policy: default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'sha256-NDsf27usI6SwGjXQYCtI8LXS+PUbo1EiKdCg7dWQijE=' 'sha256-+ElNWkU0ZDzjoGUWJQPafUhT+vOpCwnFOxKwdI3CyaQ=' 'sha256-42XfVl/HYg2befYXVoX0unsiaI3rXFjBnN4/U1WHRfA=' 'sha256-3nm0xd+egPNthIrZWMCNQHt/4zKBEYVfibdJho1l+Zk='; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'none'

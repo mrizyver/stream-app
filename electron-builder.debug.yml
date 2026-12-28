@@ -1,0 +1,11 @@
+extends: ./electron-builder.yml
+productName: Roomtone-debug
+appId: local.roomtone.desktop.debug
+extraMetadata:
+  productName: Roomtone-debug
+directories:
+  output: out/debug.noindex
+# A single protocol replaces the release array instead of merging with it.
+protocols:
+  name: Roomtone debug invitation
+  schemes: [roomtone-debug]

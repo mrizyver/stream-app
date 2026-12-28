@@ -2,6 +2,7 @@ import {useCallback, useEffect, useRef, useState} from 'react'
 import {Check, RefreshCw, X} from 'lucide-react'
 import {supportsStreamAudio, type Screen} from './contracts'
 import {IconButton} from './controls'
+import {usePermissions} from './permissions-context'
 import type {Problem} from './errors'
 import {availableChoice} from './preferences'
 import type {Call} from './session'
@@ -13,6 +14,7 @@ export function SharePicker({call, onClose, report}: {
   report: (error: unknown, permission?: Problem['permission']) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const {ask} = usePermissions()
   const request = useRef(0)
   const [screens, setScreens] = useState<Screen[]>([])
   const [screenId, setScreenId] = useState('')
@@ -57,7 +59,9 @@ export function SharePicker({call, onClose, report}: {
     const current = request.current
     setStarting(true)
     try {
-      await call.add('share', selected, undefined, allowPlayback, shareSound)
+      const withSound = shareSound && await ask('audio')
+      if (current !== request.current) return
+      await call.add('share', selected, undefined, allowPlayback, withSound)
       if (current !== request.current) return
       if (supportsSound) {
         preferences.shareSound = shareSound
@@ -104,8 +108,9 @@ export function SharePicker({call, onClose, report}: {
         </label>
         {call.supportsPlayback && <label className="playback-consent">
           <input type="checkbox" checked={allowPlayback} disabled={starting} onChange={event => setAllowPlayback(event.target.checked)}/>
-          <span>Allow viewers to play or pause
-            <small>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.</small>
+          <span>Allow viewers to play or pause{call.supportsSeeking && selected?.id.startsWith('window:') && ' and seek'}
+            <small>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.
+              {call.supportsSeeking && selected?.id.startsWith('window:') && ' Seeking needs a focused Chrome video.'}</small>
           </span>
         </label>}
       </div>

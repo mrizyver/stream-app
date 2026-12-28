@@ -6,6 +6,7 @@ import {AudioInput} from './input'
 import {cameraConstraints, openDevice, selectedInput} from './devices'
 import {Mesh} from './mesh'
 import {PlaybackControl} from './playback-control'
+import type {PlaybackAction, SeekDirection} from './contracts'
 import {screenConstraints, type VideoSettings} from './quality'
 import {availableChoice, remember, type Preferences} from './preferences'
 
@@ -38,23 +39,26 @@ export class Call {
   private mesh?: Mesh
   private playbackShare?: string
   private requestingPlayback?: string
-  playbackNotice?: {peer: string; share: string; id: number}
+  pendingPlaybackRetry?: string
+  requestPlayback?: () => Promise<boolean>
+  playbackNotice?: {peer: string; share: string; id: number; direction?: SeekDirection}
   private noticeTimer?: ReturnType<typeof setTimeout>
   private noticeId = 0
   private readonly playback = new PlaybackControl(
     (peer, share, local) => {
       if (this.closed || this.mesh?.state !== 'connected' || !this.mesh.peers.has(peer)) return false
       const entry = local ? this.outgoing.get(share) : this.incoming.get(peer + '/' + share)
-      return (!local || this.canGrantPlayback) && entry?.source.kind === 'share' && entry.track.readyState === 'live'
+      return (!local || this.playbackShare === share) && entry?.source.kind === 'share' && entry.track.readyState === 'live' &&
+        (!entry.source.playback || entry.source.playback === 'desktop')
     },
     (peer, message) => this.mesh?.sendPlayback(peer, message) ?? false,
     () => window.desktop.playPause(),
     () => this.changed(),
     error => this.fail(error),
     peer => !this.closed && this.mesh?.state === 'connected' && this.mesh.peers.has(peer),
-    (peer, share) => {
+    (peer, share, action) => {
       if (!this.hasPlaybackGrant(share, peer)) return
-      this.playbackNotice = {peer, share, id: ++this.noticeId}
+      this.playbackNotice = {peer, share, id: ++this.noticeId, direction: action === 'play-pause' ? undefined : action}
       clearTimeout(this.noticeTimer)
       this.noticeTimer = setTimeout(() => {
         this.playbackNotice = undefined
@@ -62,6 +66,14 @@ export class Call {
       }, 350)
       this.changed()
     },
+    {
+      supported: share => {
+        const input = this.outgoing.get(share)?.input
+        return this.supportsSeeking && (input?.startsWith('share:window:') || (!input && window.desktop.testMode))
+      },
+      send: direction => window.desktop.seek(direction),
+    },
+    detail => window.desktop.logEvent?.('source', detail),
   )
   readonly context = new AudioContext({sampleRate: 48000})
   readonly incoming = new Map<string, Incoming>()
@@ -113,34 +125,61 @@ export class Call {
   get identity() { return this.mesh?.reply.identity ?? this.room.localParticipant.identity }
   get state() { return this.mesh?.state ?? this.room.state }
   get supportsPlayback() { return this.mesh?.state === 'connected' }
+  get supportsSeeking() { return window.desktop.platform === 'darwin' || window.desktop.platform === 'win32' }
+  canSeek(owner: string, share: string) {
+    if (!this.supportsSeeking) return false
+    if (owner !== this.identity) return this.playback.canSeek(owner, share)
+    return this.canControlPlayback(owner, share) && this.playback.supportsSeeking(share)
+  }
   get canGrantPlayback() { return this.supportsPlayback && !!this.playbackShare }
   hasPlaybackGrant(share: string, peer: string) { return this.playback.hasGrant(share, peer) }
-  setPlaybackGrant(share: string, peer: string, allowed: boolean) { this.playback.setGrant(share, peer, allowed) }
+  setPlaybackGrant(share: string, peer: string, allowed: boolean) {
+    if (!allowed) this.pendingPlaybackRetry = undefined
+    this.playback.setGrant(share, peer, allowed)
+  }
   async enablePlayback(share: string) {
     const entry = this.outgoing.get(share)
     if (!this.supportsPlayback || entry?.source.kind !== 'share' || this.requestingPlayback === share) return
     this.requestingPlayback = share
     try {
-      await window.desktop.requestPlaybackAccess()
+      if (this.requestPlayback && !await this.requestPlayback()) return
       if (this.outgoing.get(share) !== entry || this.closed) return
+      const access = await window.desktop.requestPlaybackAccess()
+      if (this.outgoing.get(share) !== entry || this.closed) return
+      this.pendingPlaybackRetry = undefined
+      this.updatePlaybackStatus(entry, 'desktop')
+      this.playback.setSeekOnly(access === 'seek-only' ? share : undefined)
       this.playbackShare = share
       this.syncPlayback()
       this.changed()
     } catch (error) {
-      if (this.outgoing.get(share) === entry && !this.closed) this.fail(error)
+      if (this.outgoing.get(share) === entry && !this.closed) {
+        const denied = error instanceof Error && error.message.includes('Privacy & Security → Accessibility')
+        this.pendingPlaybackRetry = denied ? share : undefined
+        this.updatePlaybackStatus(entry, denied ? 'permission' : 'unavailable')
+        this.fail(error)
+      }
     } finally {
       if (this.requestingPlayback === share) this.requestingPlayback = undefined
     }
+  }
+  private updatePlaybackStatus(entry: Outgoing, status: Source['playback']) {
+    if (entry.source.playback === status) return
+    entry.source.playback = status
+    void this.refreshPeers().catch(error => this.fail(error))
   }
   canControlPlayback(owner: string, share: string) {
     if (owner !== this.identity) return this.playback.canControl(owner, share)
     const entry = this.outgoing.get(share)
     return this.supportsPlayback && entry?.source.kind === 'share' && entry.track.readyState === 'live'
   }
-  togglePlayback(owner: string, share: string) {
-    if (owner !== this.identity) return this.playback.toggle(owner, share)
+  canTogglePlayback(owner: string, share: string) {
+    return owner === this.identity ? this.canControlPlayback(owner, share) : this.playback.canToggle(owner, share)
+  }
+  togglePlayback(owner: string, share: string, action: PlaybackAction = 'play-pause') {
+    if (owner !== this.identity) return this.playback.toggle(owner, share, action)
     if (!this.canControlPlayback(owner, share)) return Promise.reject(Error('Playback control unavailable.'))
-    return this.playback.toggleLocal()
+    return this.playback.toggleLocal(action, share)
   }
   get videoSettings() { return this.preferences.videoSettings }
   get videoStatus() {
@@ -320,6 +359,7 @@ export class Call {
       else track.stop()
       throw Error('Source is no longer available.')
     }
+    if (source.kind === 'share') source.playback = 'desktop'
     const audio = track.kind === 'audio' ? new AudioInput(this.context, track) : undefined
     if (input && audio && !source.pair) {
       audio.gain.gain.value = this.preferences.gain(source.kind === 'app' ? 'app:' + source.label : input)
@@ -595,6 +635,7 @@ export class Call {
     window.desktop.logEvent?.('source', entry.source.kind + ' removed')
     if (this.playbackNotice?.share === id) this.playbackNotice = undefined
     if (entry.source.kind === 'share') {
+      this.pendingPlaybackRetry = undefined
       this.playbackShare = undefined
       this.playback.sync()
     }

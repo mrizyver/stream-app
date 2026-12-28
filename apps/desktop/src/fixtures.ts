@@ -67,7 +67,8 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
   if (!window.desktop.testMode) throw Error('Test inputs are disabled.')
   const context = call.context
   const pair = crypto.randomUUID()
-  const labels = returnOnly ? ['Call return'] : ['Mic A', 'Mic B', 'Movie audio']
+  const labels = returnOnly ? ['Call return'] : (window as Window & {movieOnly?: boolean}).movieOnly
+    ? ['Movie audio'] : ['Mic A', 'Mic B', 'Movie audio']
   const inputs = await Promise.all(labels.map(() => createPCM(context)))
   const canvas = document.createElement('canvas')
   const options = window as Window & {fullResolutionMovie?: boolean; movieMotion?: boolean}
@@ -100,10 +101,11 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     inputs.forEach((input, index) => {
       if (input.track.readyState === 'ended') return
       const samples = new Float32Array(count * 2)
-      const hz = frequencies[returnOnly ? 3 : index]
+      const movie = labels[index] === 'Movie audio'
+      const hz = frequencies[returnOnly ? 3 : movie ? 2 : index]
       for (let n = 0; n < count; n++) {
         const sample = frame + n
-        const pulse = index === 2 && sample % 48000 < 4800
+        const pulse = movie && sample % 48000 < 4800
         const value = Math.sin(2 * Math.PI * hz * sample / 48000) * (pulse ? 0.55 : 0.16)
         samples[n * 2] = samples[n * 2 + 1] = value
       }
@@ -133,8 +135,8 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
   }
   try {
     const sources = inputs.map((input, i) => ({
-      id: crypto.randomUUID(), kind: i === 2 ? 'app' : 'mic',
-      label: labels[i], pair: i === 2 ? pair : undefined,
+      id: crypto.randomUUID(), kind: labels[i] === 'Movie audio' ? 'app' : 'mic',
+      label: labels[i], pair: labels[i] === 'Movie audio' ? pair : undefined,
     } as const))
     for (const [i, input] of inputs.entries()) {
       await call.publish(sources[i], input.track, () => {

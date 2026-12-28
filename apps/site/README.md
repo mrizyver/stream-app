@@ -1,4 +1,4 @@
-# Roomtone downloads
+# Room Tone website
 
 The [download site](https://roomtone-downloads.pages.dev/) runs on the free Cloudflare Pages project `roomtone-downloads`. The [public source](https://github.com/mrizyver/stream-app) and [releases](https://github.com/mrizyver/stream-app/releases) are on GitHub. The repository's main branch contains an audited source snapshot. It has its own history.
 
@@ -6,9 +6,15 @@ The [download site](https://roomtone-downloads.pages.dev/) runs on the free Clou
 
 Use Node 22.20.0. Run `npm ci` in the repository root for Playwright. From `apps/site`, run `npm run dev` and open [the preview](http://127.0.0.1:8788/). With the preview running, use `npm test` in another terminal. Browser checks use Chrome with muted audio. The tests generate temporary fixtures with the desktop manifest tool and intercept only the test browser's requests.
 
-The [Roomtone downloads workflow](../../.github/workflows/pages.yml) tests the site for pull requests to `main`. Pull requests from this repository get a preview at `https://pr-<number>.roomtone-downloads.pages.dev`. Forks run the tests without deployment credentials. Pushes to `main`, including merges, deploy production. Each deployment checks the homepage and validates the release manifest at `/api/release`.
+Before each deployment, choose the next version for both apps. Ask the owner if it is unclear. From the repository root, run `npm run version:deploy -- <major.minor.patch>` and commit the updated manifests. Both builds check the versions. Verify the web lobby and desktop preview against the release tag.
 
-Configure `CLOUDFLARE_ACCOUNT_ID` as a GitHub Actions variable and `CLOUDFLARE_API_TOKEN` as a secret with Pages Edit on that account. For manual recovery, run `npm run deploy` from `apps/site` with Wrangler authorized for Pages. The room service has its own deployment.
+Run `npm run deploy` from `apps/site` with Wrangler authorized for Pages on the account that owns the project. This uploads `public/` and compiles `functions/` for the production branch `main`. Check the production URL and `/api/release` afterward. The room service has its own deployment.
+
+## Articles and comments
+
+The three articles live under `public/articles/`. Each has a canonical URL, a social preview image and Article metadata. When editing a JSON-LD script, update its SHA-256 hash in `public/_headers`. Keep the sitemap and the article slugs in `functions/api/comments.js` in sync.
+
+The Pages project binds the `roomtone-comments` D1 database as `COMMENTS_DB`. Run `npx wrangler@4.177.0 d1 execute roomtone-comments --local --file migrations/0001_comments.sql` before the first local preview. The production database uses the same migration with `--remote`. Each browser receives a private author cookie on its first post. The server stores its digest and checks ownership before deleting a comment. A missing display name produces a three-word nickname.
 
 ## Release lookup
 
@@ -27,11 +33,3 @@ Use a clean checkout of the intended revision. Match the root package and lockfi
 Set the Electron Builder `--config.artifactName` to `Roomtone-<version>-mac-arm64.dmg`, `Roomtone-<version>-win-x64.exe` or `Roomtone-<version>-linux-x64.${ext}`. Replace `<version>` with the package version and keep the Linux extension placeholder literal. Copy only the DMG, EXE, DEB and RPM into a fresh flat directory. Run `node scripts/release/manifest.mjs <directory>` from the repository root. In that directory run `shasum -a 256 -c SHA256SUMS` or `sha256sum -c SHA256SUMS`. This completes the build-only check.
 
 After publication approval, verify the version is new and tag the exact build revision. Upload the six verified files to a draft GitHub release. Compare the downloaded files with the originals before publishing the release as latest. Verify the public release, latest API response, site and all four downloads again.
-
-## Verification
-
-On 26 December 2026 the silent site tests passed at widths from 320 to 1440 pixels. They covered missing, incomplete and corrupt releases, wrong asset origins, timeouts, keyboard retry, reduced motion and versioned links. Seven mocked publication tests passed. The live site showed the pre-release state and retry button on desktop and mobile.
-
-The 0.1.0 test installers were built from `e699d3c07f5459ab471030c0e474ab518a3537e8`. Type checking and 88 silent desktop unit tests passed. The Mac app signature and DMG checks passed. Linux and Windows were cross-built on Apple silicon using the Ubuntu x64 sysroot and LLVM MinGW. Extracted packages matched the built application and native helpers. The RPM header and payload digests passed. All four installer hashes matched the generated manifest. macOS uses ad hoc signing without notarization. Windows and Linux packages are unsigned. These checks cover packaging and file integrity. Installation and live calls on target computers remain untested.
-
-The original v0.1.0 release used the GitLab CLI after the local build-only check. Chrome showed all four versioned links, sizes and checksums. The six registry files matched the local build byte for byte before publication. A second download through the public release links matched the original manifest and SHA256SUMS. All four public installers passed SHA-256 verification.

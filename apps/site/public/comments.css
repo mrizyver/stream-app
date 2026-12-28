@@ -1,0 +1,81 @@
+#comments {
+  margin: 3rem auto;
+  padding-top: 2rem;
+  border-top: 1px solid #d5c6ba;
+  color: #261c32;
+  background: #fff8ee;
+}
+
+#comments form, #comments label {
+  display: grid;
+  gap: .5rem;
+}
+
+#comments form {
+  gap: 1rem;
+}
+
+#comments input, #comments textarea {
+  width: 100%;
+  box-sizing: border-box;
+  color: inherit;
+  background: #fff;
+  border: 1px solid #a68d98;
+  border-radius: .65rem;
+  font: inherit;
+  padding: .8rem;
+}
+
+#comments textarea {
+  resize: vertical;
+}
+
+#comments button {
+  justify-self: start;
+  color: #862e50;
+  font: inherit;
+  font-weight: 600;
+  padding: .5rem 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+#comments button[type=submit] {
+  padding: .65rem 1.15rem;
+  border-radius: 2rem;
+  color: #fff8ee;
+  background: #862e50;
+}
+
+#comments button:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+
+#comments :focus-visible {
+  outline: 2px solid #862e50;
+  outline-offset: 3px;
+}
+
+#comments ol {
+  list-style: none;
+  padding: 0;
+}
+
+#comments li {
+  padding: 1.25rem 0;
+  border-top: 1px solid #d5c6ba;
+  overflow-wrap: anywhere;
+}
+
+#comments time {
+  margin-inline-start: .7rem;
+  font-size: .85rem;
+  color: #675265;
+}
+
+#comments li p {
+  margin: .5rem 0;
+  white-space: pre-wrap;
+}

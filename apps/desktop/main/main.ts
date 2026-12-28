@@ -1,4 +1,4 @@
-import {app,BrowserWindow,clipboard,ipcMain,session,protocol,net,shell} from 'electron'
+import {app,BrowserWindow,clipboard,desktopCapturer,ipcMain,session,protocol,net,shell} from 'electron'
 import {spawn,execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {freemem,release as kernelRelease} from 'node:os'
@@ -7,12 +7,20 @@ import {join,resolve,sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {version as sourceVersion} from '../../../package.json'
 import {parseInvite} from '../src/contracts'
-import {captureError,getScreens,openSettings,requestAccess,supportsWindowsLoopback} from './access'
+import {captureError,getScreens,mediaPermissions,openSettings,requestAccess,requestScreenAccess,supportsWindowsLoopback} from './access'
 import {floatingPip} from './pip'
 import {startTabAudio} from './tab-audio'
 import {createDiagnostics,logStartup} from './diagnostics'
 
 const testMode=!app.isPackaged && process.env.ROOMTONE_TEST==='1'
+const appVersion=app.isPackaged?app.getVersion():sourceVersion
+const debugBuild=app.isPackaged && process.platform==='darwin' && process.execPath.endsWith('/Roomtone-debug')
+// Keep ordinary test windows off the desktop. Native capture needs a real
+// window, and OS-level tests can explicitly opt into the normal launch path.
+const backgroundTest=testMode && process.env.ROOMTONE_BROWSER_TEST!=='1' &&
+  process.env.ROOMTONE_TEST_WINDOWS!=='desktop'
+const inactiveTest=backgroundTest && process.env.ROOMTONE_TEST_WINDOWS==='inactive' &&
+  process.env.XDG_SESSION_TYPE!=='wayland'
 // Opt in only for the isolated, uniquely named browser fixture.
 const testWindow=testMode && process.env.ROOMTONE_BROWSER_TEST==='1' &&
   /^RoomtoneProbe[a-f0-9]{32}$/.test(process.env.ROOMTONE_TEST_WINDOW ?? '')
@@ -28,6 +36,7 @@ declare const packagedRoomServer: string
 // local development launcher explicitly supplies its own loopback address.
 const base=new URL(process.env.ROOMTONE_SERVER || packagedRoomServer || 'http://127.0.0.1:8787')
 const inviteOrigin=base.protocol==='https:' ? base.origin : ''
+const testWebOrigin=testMode ? process.env.ROOMTONE_TEST_WEB_ORIGIN : undefined
 const origin='roomtone-app://call'
 const page=origin+'/index.html'
 // Electron can serialize the same origin with a trailing slash in permission callbacks.
@@ -49,6 +58,9 @@ let choices:Electron.DesktopCapturerSource[]=[]
 let screenRequest=0
 let streamCapture:string|undefined
 let screenGranted=false
+let playbackDenied=false
+let audioAccess: 'granted' | 'denied' | 'unknown' = 'unknown'
+let sharedWindow: {id:string; name:string; handle:string} | undefined
 let diagnostics:ReturnType<typeof createDiagnostics>
 function logLoad(){
   const metrics=app.getAppMetrics()
@@ -58,12 +70,13 @@ function logLoad(){
 }
 protocol.registerSchemesAsPrivileged([{scheme:'roomtone-app',privileges:{standard:true,secure:true,supportFetchAPI:true,stream:true}}])
 function receive(args:string[]) {
-  const raw=args.find(x=>x.startsWith('roomtone://join/'))
+  const prefix=debugBuild ? 'roomtone-debug://join/' : 'roomtone://join/'
+  const raw=args.find(x=>x.startsWith(prefix))
   if(!raw)return
-  try { invite=parseInvite(raw) } catch {return}
+  try { invite=parseInvite(debugBuild ? raw.replace('roomtone-debug://', 'roomtone://') : raw) } catch {return}
   if(win&&!win.isDestroyed()){
     win.webContents.send('invite',invite)
-    win.focus()
+    if(!backgroundTest)win.focus()
   }
 }
 app.on('open-url',(event,url)=>{event.preventDefault();receive([url])})
@@ -72,7 +85,10 @@ app.on('second-instance',(_,args)=>receive(args))
 receive(process.argv)
 function forgetCapture(id:string){
   active.delete(id)
-  if(streamCapture===id)streamCapture=undefined
+  if(streamCapture===id){
+    streamCapture=undefined
+    audioAccess='unknown'
+  }
 }
 function stop(id:string){
   const close=active.get(id)
@@ -88,6 +104,7 @@ function cancelScreen(){
 }
 function endScreen(){
   screenGranted=false
+  sharedWindow=undefined
   if(streamCapture)stop(streamCapture)
 }
 function release(){
@@ -114,7 +131,7 @@ function handle(name:string,fn:(...args:any[])=>unknown){
 function copyInvite(link:string){
   if(typeof link!=='string') throw Error('Invalid invitation.')
   const code=parseInvite(link,inviteOrigin)
-  if(link!=='roomtone://join/'+code && (!inviteOrigin || link!==inviteOrigin+'/join#'+code)) {
+  if(link!==link.trim() || link===code || link.includes('?')) {
     throw Error('Invalid invitation.')
   }
   clipboard.writeText(link)
@@ -162,36 +179,68 @@ async function startCapture(id:string,target:string){
   let detail=''
   child.stderr?.on('data',data=>{detail=(detail+data.toString()).slice(-400)})
   child.stdout?.on('data',(data:Buffer)=>{
-    if(active.get(id)===close&&!win.isDestroyed())win.webContents.send('samples',id,Uint8Array.from(data).buffer)
+    if(active.get(id)!==close || win.isDestroyed())return
+    if(platform==='macos' && target==='system')audioAccess='granted'
+    win.webContents.send('samples',id,Uint8Array.from(data).buffer)
   })
   child.once('error',error=>{detail=error.message})
   child.once('close',()=>{
     if(active.get(id)!==close)return
     forgetCapture(id)
     const message=captureError(detail.trim())
+    if(platform==='macos' && target==='system' && message.includes('Privacy & Security → Screen & System Audio Recording'))audioAccess='denied'
     diagnostics.log('capture failed',message)
     if(!win.isDestroyed())win.webContents.send('failure',id,message)
   })
+}
+async function seek(...args:unknown[]){
+  const [direction]=args
+  if(args.length!==1 || (direction!=='backward' && direction!=='forward')) throw Error('Invalid seek direction.')
+  if(platform!=='macos' && platform!=='windows')return 'unavailable'
+  if(testMode)return 'sent'
+  const target=sharedWindow
+  if(!target || !target.name || win.isFocused())return 'unavailable'
+  try {
+    // A window can stay open while its active tab changes. Keep titles private.
+    const windows=await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:0,height:0}})
+    if(target!==sharedWindow || win.isFocused() || !windows.some(item=>item.id===target.id && item.name===target.name)){
+      return 'unavailable'
+    }
+    const {stdout}=await promisify(execFile)(helper,['seek',direction,target.handle],{timeout:3000,windowsHide:true})
+    return stdout.trim()==='sent'?'sent':'unavailable'
+  } catch {
+    diagnostics.log('seek','helper unavailable')
+    return 'unavailable'
+  }
 }
 async function playbackCommand(command:'playback-access'|'play-pause', args:unknown[]){
   if(args.length)throw Error('Playback commands take no arguments.')
   const expected=command==='playback-access'?'ready':'toggle'
   if(testMode)return expected
+  const started=performance.now()
   const log=(status:string)=>{
-    diagnostics.log(command,status)
+    diagnostics.log(command,status+' after '+Math.round(performance.now()-started)+' ms')
     console.info('[roomtone:playback]',process.platform,command,status)
   }
-  log('started')
   const timeout=platform==='windows' && command==='playback-access'?12000:3000
+  const target=sharedWindow
   const result=await promisify(execFile)(helper,[command],{timeout,windowsHide:true})
     .catch(error=>{
       const detail=String(error.stderr)
       if(process.platform==='darwin' && detail.includes('Accessibility')){
+        playbackDenied=true
         log('accessibility-required')
         const name=app.isPackaged?app.name:'Electron.app'
         throw Error('Allow '+name+' in System Settings → Privacy & Security → Accessibility, then retry from the playback shield.')
       }
       if(detail.includes('No active player')){
+        // Chrome may have a focused video without a Windows media session.
+        // A seek-only grant must never authorize the global Play/Pause command.
+        if(command==='playback-access' && platform==='windows' && target && target===sharedWindow &&
+          target.name.endsWith(' - Google Chrome')){
+          log('seek-only')
+          return {stdout:'seek-only',stderr:''}
+        }
         log('no-active-player')
         throw Error('Start a video in a supported player, then retry from the playback shield.')
       }
@@ -203,19 +252,21 @@ async function playbackCommand(command:'playback-access'|'play-pause', args:unkn
       log(error.code==='ENOENT'?'missing-helper':'failed')
       throw Error('Unable to use playback control. Check the Roomtone helper and try again.')
     })
+  if(result.stdout.trim()==='seek-only' && command==='playback-access')return 'seek-only'
   if(result.stdout.trim()!==expected){
     log('unexpected-response')
     throw Error('Playback control was not confirmed.')
   }
-  log(expected)
+  if(command==='playback-access')playbackDenied=false
+  log(command==='play-pause'?'sent; player state unknown':expected)
   return expected
 }
 app.whenReady().then(async()=>{
   diagnostics=createDiagnostics(app.getPath('userData'))
   // A development launcher can supply Electron's own version as the app version.
-  void logStartup(diagnostics.log,app.isPackaged?app.getVersion():sourceVersion)
+  void logStartup(diagnostics.log,appVersion)
   if(platform==='windows') app.getAppMetrics()
-  if(app.isPackaged) {
+  if(app.isPackaged && !debugBuild) {
     const registered=app.setAsDefaultProtocolClient('roomtone')
     diagnostics.log('invitation protocol',registered?'registered':'registration failed')
   }
@@ -242,6 +293,8 @@ app.whenReady().then(async()=>{
     cancelScreen()
     if(!selected)return cb(null)
     screenGranted=true
+    const handle=/^window:([1-9]\d*):\d+$/.exec(selected.id)?.[1]
+    sharedWindow=handle ? {id:selected.id,name:selected.name,handle} : undefined
     diagnostics.log('share',selected.id.startsWith('screen:')?'display':'window')
     cb({video:selected})
   })
@@ -257,10 +310,25 @@ app.whenReady().then(async()=>{
     if(platform==='windows' && event==='source' && ['tab audio stalled','share track ended','mic track ended'].includes(detail)) logLoad()
   })
   handle('request-access',kind=>requestAccess(kind,testMode))
+  handle('request-screen-access',()=>requestScreenAccess(testMode))
+  handle('permission-status',async(...args:unknown[])=>{
+    if(args.length)throw Error('Permission checks take no arguments.')
+    const states=mediaPermissions(testMode)
+    if(platform==='macos' && !testMode){
+      states.audio=audioAccess
+      // Check the process that actually sends keys, without triggering a prompt.
+      const result=await promisify(execFile)(helper,['playback-status'],{timeout:3000}).catch(()=>undefined)
+      const status=result?.stdout.trim()
+      if(status==='granted')playbackDenied=false
+      if(status==='granted' || status==='not-determined')states.accessibility=playbackDenied?'denied':status
+    }
+    return states
+  })
   handle('open-settings',kind=>openSettings(kind,testMode))
   handle('initial-invite',()=>invite)
   handle('playback-access',(...args:unknown[])=>playbackCommand('playback-access',args))
   handle('play-pause',(...args:unknown[])=>playbackCommand('play-pause',args))
+  handle('seek',seek)
   handle('rooms',async(route:string,data:Record<string,string>)=>{
     if(!['rooms','join','end','rotate'].includes(route))throw Error('Invalid request')
     const response=await fetch(new URL('/'+route,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(12000)})
@@ -310,22 +378,28 @@ app.whenReady().then(async()=>{
   handle('start-capture',startCapture)
   handle('stop-capture',stop)
   win=new BrowserWindow({width:1230,height:820,minWidth:850,minHeight:580,backgroundColor:'#111418',
+    show:!backgroundTest,
     webPreferences:{preload:join(dist,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,
+    backgroundThrottling:!backgroundTest,
     disableHtmlFullscreenWindowResize:process.platform==='darwin',
-    additionalArguments:['--invite-origin='+inviteOrigin,...(testMode?['--roomtone-test']:[]),
+    additionalArguments:['--invite-origin='+inviteOrigin,'--roomtone-version='+appVersion,
+      ...(testWebOrigin?['--test-web-origin='+testWebOrigin]:[]),
+      ...(debugBuild?['--roomtone-debug']:[]),...(testMode?['--roomtone-test']:[]),
       ...(tabSound?['--roomtone-tab-audio']:[])]}})
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
   win.webContents.on('console-message',event=>{
     if(event.level==='error')diagnostics.log('renderer error',event.message)
   })
   win.webContents.on('render-process-gone',(_,details)=>diagnostics.log('renderer stopped',details.reason))
-  pip=floatingPip(win,dist,page)
+  pip=floatingPip(win,dist,page,backgroundTest)
   handle('pip-enable',(enabled:boolean)=>pip!.setEnabled(enabled))
   handle('pip-update',snapshot=>pip!.update(snapshot))
   if(process.platform==='darwin'){
     // Keep the native Space transition independent of Chromium's fullscreen lifecycle.
     let restoreWindow=false
     win.webContents.on('enter-html-full-screen',()=>{
+      // Only a real fullscreen transition needs to reveal a hidden test window.
+      if(backgroundTest && !win.isVisible())win.showInactive()
       restoreWindow=!win.isFullScreen()
       if(restoreWindow)win.setFullScreen(true)
     })
@@ -340,6 +414,7 @@ app.whenReady().then(async()=>{
   win.webContents.on('did-start-navigation',release)
   win.on('closed',release)
   await win.loadURL(page)
+  if(inactiveTest)win.showInactive()
 })
 app.on('before-quit',release)
 app.on('window-all-closed',()=>app.quit())

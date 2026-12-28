@@ -80,7 +80,7 @@ test('responsive layout, keyboard retry, reduced motion and versioned downloads'
   page.on('pageerror', error => errors.push(error.message))
   let response = { status: 404 }
   await page.route('**/api/release', route => route.fulfill(response))
-  await page.goto('http://127.0.0.1:8788/')
+  await page.goto(process.env.ROOMTONE_SITE_URL || 'http://127.0.0.1:8788/')
   await page.waitForSelector('button')
   assert.match(await page.textContent('[role=status]'), /available yet/)
   assert.equal(await page.locator('article a').count(), 0)
@@ -97,6 +97,7 @@ test('responsive layout, keyboard retry, reduced motion and versioned downloads'
   assert.equal(await page.evaluate(() => document.activeElement.tagName), 'BUTTON')
   await page.keyboard.press('Enter')
   await page.waitForSelector('article a')
+  assert.equal(await page.locator('.status button').isVisible(), false)
   assert.equal(await page.locator('#notes').getAttribute('href'), releases + '/tag/' + fixture.tag)
   assert.equal(await page.locator('a:has-text("Source code")').getAttribute('href'), 'https://github.com/mrizyver/stream-app')
   const base = releases + '/download/' + fixture.tag + '/'
@@ -105,10 +106,8 @@ test('responsive layout, keyboard retry, reduced motion and versioned downloads'
     assert.equal(await card.locator('a').getAttribute('href'), base + file.name)
     assert.equal(await card.locator('small').textContent(), '1.0 MiB')
   }
-  assert.equal(await page.locator('#sums').getAttribute('href'), base + 'SHA256SUMS')
-  await page.locator('#checksums summary').focus()
-  await page.keyboard.press('Enter')
-  assert.equal(await page.locator('#hashes code:visible').count(), 4)
+  assert.equal(await page.locator('#checksums').count(), 0)
+  assert.doesNotMatch(await page.locator('body').innerText(), /↗|SHA-256/)
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 })
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)

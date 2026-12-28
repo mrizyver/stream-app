@@ -16,6 +16,19 @@ describe('invitation validation', () => {
     }
   })
 
+  it('accepts web and desktop invitations and only a configured local web test origin', () => {
+    const web = 'https://roomtone-web-9eu.pages.dev'
+    const desktop = 'https://roomtone-rooms.desktop-call.workers.dev'
+    expect(parseInvite(web + '/join#' + code, desktop)).toBe(code)
+    expect(parseInvite(web + '/join?client=web#' + code)).toBe(code)
+    expect(parseInvite(desktop + '/join#' + code)).toBe(code)
+    const local = 'http://127.0.0.1:5174'
+    expect(parseInvite(local + '/join#' + code, desktop, local)).toBe(code)
+    for (const origin of [local, web + '.evil.example', 'https://other.pages.dev', 'http://roomtone-web-9eu.pages.dev']) {
+      expect(() => parseInvite(origin + '/join#' + code, desktop)).toThrow()
+    }
+  })
+
   it('accepts pasted whitespace but rejects appended parameters, encoded paths and missing origin binding', () => {
     expect(parseInvite('  roomtone://join/' + code + '\n')).toBe(code)
     for (const invalid of [code.slice(1), code + 'a', code + '?x', code + '#x',

@@ -1,0 +1,17 @@
+{
+  "name": "roomtone-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5174 --strictPort",
+    "prebuild": "node ../../scripts/release/version.mjs --check",
+    "build": "vite build",
+    "build:preview": "vite build --mode local-preview",
+    "preview": "vite preview --mode local-preview --host 127.0.0.1 --port 5174 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run tests/browser.test.ts tests/rooms.test.ts tests/viewer-controls.test.ts",
+    "e2e": "playwright test",
+    "rooms": "node rooms.mjs --server-only"
+  }
+}

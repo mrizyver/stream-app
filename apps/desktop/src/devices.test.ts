@@ -38,7 +38,7 @@ it('does not request a stream after a system refusal and exposes the correct set
 })
 
 it.each([
-  ['darwin', 'NotAllowedError', 'Restart the app', undefined],
+  ['darwin', 'NotAllowedError', 'Restart the app', 'camera'],
   ['win32', 'NotAllowedError', 'Windows privacy settings', 'camera'],
   ['linux', 'NotFoundError', 'Connect a camera', undefined],
   ['darwin', 'NotReadableError', 'camera is busy', undefined],

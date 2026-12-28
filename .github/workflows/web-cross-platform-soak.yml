@@ -1,0 +1,92 @@
+name: Roomtone web cross-platform call
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: Call length in seconds
+        type: choice
+        options: ['120', '7200']
+        default: '7200'
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  ROOMTONE_TEST_SERVER: ${{ vars.ROOMTONE_TEST_SERVER }}
+  ROOMTONE_CALL_SECONDS: ${{ inputs.duration }}
+  PLAYWRIGHT_BROWSERS_PATH: '0'
+
+jobs:
+  viewer:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+      - run: npm ci
+      - run: node --import tsx apps/web/tests/runner-room.ts key
+      - uses: actions/upload-artifact@v7
+        with:
+          name: viewer-key-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/public.pem
+          if-no-files-found: error
+          retention-days: 1
+      - run: npx --no-install playwright install chromium --only-shell
+      - name: Receive the encrypted invitation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --import tsx apps/web/tests/runner-room.ts join
+      - name: Measure video, voice, soundtrack and synchronization
+        run: node --import tsx apps/web/tests/runner-call.ts viewer
+      - if: always()
+        run: node --import tsx apps/web/tests/runner-room.ts clean
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-viewer-${{ github.run_attempt }}
+          path: apps/web/out/runner-call/**/*.json*
+          if-no-files-found: warn
+          retention-days: 7
+
+  presenter:
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
+      - run: npm ci
+      - name: Check the installed Google Chrome presenter
+        run: '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version'
+      - name: Create a private test room and encrypt its invitation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --import tsx apps/web/tests/runner-room.ts create
+      - uses: actions/upload-artifact@v7
+        with:
+          name: room-invite-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/invite.bin
+          if-no-files-found: error
+          retention-days: 1
+      - name: Present a moving film and limit the encrypted UDP stream
+        run: node --import tsx apps/web/tests/runner-call.ts presenter
+      - if: always()
+        name: Close the test room and remove private files
+        run: node --import tsx apps/web/tests/runner-room.ts end
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-presenter-${{ github.run_attempt }}
+          path: apps/web/out/runner-call/**/*.json*
+          if-no-files-found: warn
+          retention-days: 7

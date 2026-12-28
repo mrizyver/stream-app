@@ -1,13 +1,8 @@
-import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState} from 'react'
-import {CircleAlert, CirclePlay, LockKeyhole, Pause, Play, ShieldCheck, ShieldOff} from 'lucide-react'
+import {useId} from 'react'
+import {ShieldCheck, ShieldOff} from 'lucide-react'
 import {IconButton} from './controls'
 import type {Call} from './session'
-
-export function PlaybackPulse() {
-  return <div data-playback-notice className="playback-pulse" role="status" aria-label="Play or pause sent">
-    <Play fill="currentColor" aria-hidden="true"/>
-  </div>
-}
+export {PlaybackPulse, usePlaybackControl, type PlaybackShortcut} from '../../../packages/roomtone-call/share-controls'
 
 export function PlaybackGrants({call, shareId}: {call: Call; shareId: string}) {
   const warning = useId()
@@ -15,9 +10,10 @@ export function PlaybackGrants({call, shareId}: {call: Call; shareId: string}) {
   if (!call.supportsPlayback) return null
   return <section className="playback-grants">
     <h3>Playback control</h3>
-    <small id={warning}>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.</small>
+    <small id={warning}>{window.desktop.platform === 'darwin' ? 'macOS' : 'Your system'} may control another active player.
+      {call.canSeek(call.identity, shareId) && ' Focus the shared video in Chrome to let viewers seek.'}</small>
     {!call.canGrantPlayback && <div className="row">
-      <strong>Allow viewers to play or pause</strong>
+      <strong>Allow viewers to play or pause{call.canSeek(call.identity, shareId) && ' and seek'}</strong>
       <IconButton icon={ShieldOff} label="Enable playback control" tip="Enable" aria-describedby={warning}
         onClick={() => call.enablePlayback(shareId)}/>
     </div>}
@@ -49,86 +45,4 @@ export function PlaybackAccess({call, shareId}: {call: Call; shareId: string}) {
       <PlaybackGrants call={call} shareId={shareId}/>
     </div>
   </>
-}
-
-const feedback = {
-  play: {icon: Play, label: 'Playing'},
-  pause: {icon: Pause, label: 'Paused'},
-  toggle: {icon: Play, label: 'Play or pause sent'},
-  error: {icon: CircleAlert, label: 'Playback unavailable'},
-}
-
-export type PlaybackShortcut = 'toggle' | 'select' | undefined
-
-export function usePlaybackControl(call: Call, owner: string, shareId: string, shortcut: PlaybackShortcut) {
-  const allowed = call.canControlPlayback(owner, shareId)
-  const local = owner === call.identity
-  const [notice, setNotice] = useState<{result: keyof typeof feedback; id: number; label: string}>()
-  const result = notice?.result
-  const count = useRef(0)
-  const pending = useRef<symbol | undefined>(undefined)
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => {
-    setNotice(undefined)
-    return () => {
-      pending.current = undefined
-      clearTimeout(timer.current)
-    }
-  }, [allowed])
-
-  const toggle = useCallback(async (selectFirst = false) => {
-    if (pending.current) return
-    const request = Symbol()
-    pending.current = request
-    let response: keyof typeof feedback
-    try {
-      response = allowed && !selectFirst ? await call.togglePlayback(owner, shareId) : 'error'
-    } catch {
-      response = 'error'
-    }
-    if (pending.current !== request) return
-    pending.current = undefined
-    const presenter = call.participants.get(owner)?.name || 'the presenter'
-    const label = selectFirst ? 'Select a stream first.' :
-      allowed ? feedback[response].label : 'Ask ' + presenter + ' to allow playback control.'
-    setNotice({result: response, id: ++count.current, label})
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => setNotice(undefined), response === 'error' ? 2500 : 350)
-  }, [allowed, call, owner, shareId])
-
-  useLayoutEffect(() => {
-    if (!shortcut) return
-    const onSpace = (event: KeyboardEvent) => {
-      if (event.key !== ' ' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-      if (document.querySelector('.leave-confirmation:modal') || (local && document.querySelector('dialog:modal'))) return
-      // Capture both phases before a focused button, field or dialog can use Space.
-      event.preventDefault()
-      event.stopPropagation()
-      if (event.type === 'keydown' && !event.repeat) void toggle(shortcut === 'select')
-    }
-    document.addEventListener('keydown', onSpace, true)
-    document.addEventListener('keyup', onSpace, true)
-    return () => {
-      document.removeEventListener('keydown', onSpace, true)
-      document.removeEventListener('keyup', onSpace, true)
-    }
-  }, [shortcut, toggle, local])
-
-  const button = local ? <PlaybackAccess call={call} shareId={shareId}/> :
-    <IconButton icon={allowed ? CirclePlay : LockKeyhole} label={allowed ? 'Play or pause' : 'Playback access required'}
-      tip={allowed ? 'Play / pause' : 'Access help'} className="playback-button" data-playback-button onClick={() => toggle()}/>
-  const Icon = result && feedback[result].icon
-  const overlay = <>
-    {allowed && !local && <small className="playback-hint" data-playback-control>
-      <CirclePlay size={16} aria-hidden="true"/>Space to play or pause
-    </small>}
-    <div role="status" className="playback-feedback">
-      {result && Icon && <span key={notice.id} data-playback-feedback={result}>
-        <Icon size={result === 'toggle' ? 23 : 34} fill={result === 'error' ? 'none' : 'currentColor'} aria-hidden="true"/>
-        {result === 'toggle' && <Pause size={23} fill="currentColor" aria-hidden="true"/>}
-        <span className="playback-label">{notice.label}</span>
-      </span>}
-    </div>
-  </>
-  return {allowed, button, overlay}
 }

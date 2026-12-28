@@ -114,7 +114,7 @@ try {
   } else {
     client = await electron.launch({
       args: ['.', '--user-data-dir=' + profile, '--autoplay-policy=no-user-gesture-required'],
-      env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
+      env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_TEST_WINDOWS: 'desktop', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
     })
     const call = await client.firstWindow()
     browser = await chromium.launch({channel: 'chrome', headless: false,

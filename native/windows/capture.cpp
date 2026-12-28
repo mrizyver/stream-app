@@ -8,14 +8,19 @@
 #include <audiopolicy.h>
 #include <wrl/client.h>
 #ifdef _MSC_VER
+#include <UIAutomation.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
 #endif
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <map>
+#include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 #include "pcm.h"
 
@@ -275,6 +280,116 @@ DWORD processId(const std::string& value) {
 }
 
 #ifdef _MSC_VER
+bool focusedChrome(HWND window) {
+    if (GetForegroundWindow() != window || !IsWindowVisible(window) || IsIconic(window)) return false;
+    DWORD pid = 0;
+    const DWORD thread = GetWindowThreadProcessId(window, &pid);
+    GUITHREADINFO info{};
+    info.cbSize = sizeof(info);
+    if (!thread || !GetGUIThreadInfo(thread, &info) || !info.hwndFocus ||
+        GetAncestor(info.hwndFocus, GA_ROOT) != window ||
+        (info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))) return false;
+    Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    wchar_t image[MAX_PATH]{};
+    DWORD length = MAX_PATH;
+    if (!QueryFullProcessImageNameW(process.value, 0, image, &length)) return false;
+    const auto name = std::wcsrchr(image, L'\\');
+    return name && _wcsicmp(name + 1, L"chrome.exe") == 0;
+}
+
+bool playerMarker(IUIAutomationElement* element) {
+    // Chromium exposes HTML video as a UIA group. Its DOM id and CSS
+    // classes distinguish the player from ordinary page groups.
+    BSTR raw = nullptr;
+    if (FAILED(element->get_CurrentAutomationId(&raw))) return false;
+    const std::unique_ptr<OLECHAR, decltype(&SysFreeString)> id(raw, SysFreeString);
+    if (id && std::wstring_view(id.get()) == L"movie_player") return true;
+    raw = nullptr;
+    if (FAILED(element->get_CurrentClassName(&raw))) return false;
+    const std::unique_ptr<OLECHAR, decltype(&SysFreeString)> classes(raw, SysFreeString);
+    std::wstring_view names = classes ? classes.get() : L"";
+    while (!names.empty()) {
+        const auto end = names.find(L' ');
+        const auto name = names.substr(0, end);
+        if (name == L"html5-video-player" || name == L"html5-main-video" ||
+            name == L"video-js" || name == L"vjs-tech" || name == L"jwplayer" ||
+            name == L"jw-video" || name == L"playerjs" || name == L"plyr__video-wrapper") return true;
+        if (end == std::wstring_view::npos) break;
+        names.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+bool playbackButton(IUIAutomationElement* element) {
+    BSTR raw = nullptr;
+    if (FAILED(element->get_CurrentName(&raw)) || !raw) return false;
+    const std::unique_ptr<OLECHAR, decltype(&SysFreeString)> label(raw, SysFreeString);
+    const std::wstring_view name(label.get());
+    return name == L"Play" || name == L"Pause" || name == L"Play (k)" || name == L"Pause (k)";
+}
+
+bool focusedPlayer(HWND window) {
+    ComPtr<IUIAutomation> automation;
+    if (FAILED(CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(&automation)))) return false;
+    ComPtr<IUIAutomationElement> focus, root;
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (FAILED(automation->GetFocusedElement(&focus)) || !focus ||
+        FAILED(automation->ElementFromHandle(window, &root)) || !root ||
+        FAILED(automation->get_RawViewWalker(&walker)) || !walker) return false;
+    BOOL focused = FALSE;
+    if (FAILED(focus->get_CurrentHasKeyboardFocus(&focused)) || !focused) return false;
+    bool player = false;
+    auto node = focus;
+    for (int depth = 0; node && depth < 32; ++depth) {
+        BOOL same = FALSE;
+        if (FAILED(automation->CompareElements(root.Get(), node.Get(), &same))) return false;
+        if (same) {
+            // Recheck the focused element after walking the tree. A tab or
+            // control may have changed while Chrome serviced UIA requests.
+            ComPtr<IUIAutomationElement> current;
+            return player && SUCCEEDED(automation->GetFocusedElement(&current)) && current &&
+                SUCCEEDED(automation->CompareElements(focus.Get(), current.Get(), &same)) && same;
+        }
+        CONTROLTYPEID type = 0;
+        BOOL offscreen = FALSE, enabled = FALSE;
+        if (FAILED(node->get_CurrentControlType(&type)) || FAILED(node->get_CurrentIsOffscreen(&offscreen)) ||
+            FAILED(node->get_CurrentIsEnabled(&enabled)) || offscreen || !enabled ||
+            type == UIA_EditControlTypeId || type == UIA_SliderControlTypeId ||
+            type == UIA_ComboBoxControlTypeId || type == UIA_MenuControlTypeId ||
+            type == UIA_MenuItemControlTypeId || type == UIA_ListControlTypeId ||
+            type == UIA_ListItemControlTypeId || type == UIA_ToolBarControlTypeId) return false;
+        if (depth == 0 && type == UIA_ButtonControlTypeId && !playbackButton(node.Get())) return false;
+        if (depth == 0 && type != UIA_ButtonControlTypeId && type != UIA_GroupControlTypeId &&
+            type != UIA_PaneControlTypeId && type != UIA_CustomControlTypeId) return false;
+        if (!player && (type == UIA_GroupControlTypeId || type == UIA_PaneControlTypeId ||
+                        type == UIA_CustomControlTypeId)) player = playerMarker(node.Get());
+        ComPtr<IUIAutomationElement> parent;
+        if (FAILED(walker->GetParentElement(node.Get(), &parent))) return false;
+        node = std::move(parent);
+    }
+    return false;
+}
+
+bool seek(const std::string& direction, const std::string& id) {
+    if (direction != "backward" && direction != "forward") throw "Invalid seek direction";
+    if (id.empty() || id.find_first_not_of("0123456789") != std::string::npos) throw "Invalid window ID";
+    const auto value = std::strtoull(id.c_str(), nullptr, 10);
+    if (!value || value > MAXDWORD) throw "Invalid window ID";
+    const auto window = reinterpret_cast<HWND>(static_cast<UINT_PTR>(value));
+    if (!focusedChrome(window) || !focusedPlayer(window)) return false;
+    for (int key : {VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN, VK_LEFT, VK_RIGHT}) {
+        if (GetAsyncKeyState(key) & 0x8000) return false;
+    }
+    INPUT keys[2]{};
+    keys[0].type = INPUT_KEYBOARD;
+    keys[0].ki.wVk = direction == "backward" ? VK_LEFT : VK_RIGHT;
+    keys[0].ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+    keys[1] = keys[0];
+    keys[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+    return GetForegroundWindow() == window && SendInput(2, keys, sizeof(INPUT)) == 2;
+}
+
 void playback(bool toggle) {
     using winrt::Windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager;
     winrt::init_apartment();
@@ -309,13 +424,17 @@ int main(int argc, char** argv) {
         struct Uninitialize { ~Uninitialize() { CoUninitialize(); } } com;
         if (argc == 2 && std::string(argv[1]) == "list") {
             list();
+#ifdef _MSC_VER
+        } else if (argc == 4 && std::string(argv[1]) == "seek") {
+            std::puts(seek(argv[2], argv[3]) ? "sent" : "unavailable");
+#endif
         } else if (argc == 4 && std::string(argv[1]) == "capture") {
             const bool system = std::string(argv[2]) == "system";
             const DWORD root = processId(argv[3]);
             capture(system ? root : processId(argv[2]), root, system);
         } else {
 #ifdef _MSC_VER
-            throw "Usage: audio-capture list | capture <id|system> <callRootPid> | playback-access | play-pause";
+            throw "Usage: audio-capture list | capture <id|system> <callRootPid> | playback-access | play-pause | seek <backward|forward> <windowId>";
 #else
             throw "Usage: audio-capture list | capture <id|system> <callRootPid>";
 #endif

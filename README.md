@@ -32,3 +32,13 @@ npm run dev
 ```
 
 This starts the desktop app and a local room server. To check a change before opening a pull request, run `npm run typecheck` and `npm test`.
+
+For silent playback tests, run `npm run e2e -- tests/remote-playback.spec.ts`. For browser setup and checks, see the [web guide](apps/web/README.md).
+
+On macOS, run `bash native/macos/build.sh` and then `npm run package:debug`. The build creates `Roomtone-debug.app` in `out/debug.noindex` with its own bundle identifier. Invitation links still open the installed release.
+
+## License
+
+Roomtone's code is available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You can use, modify and share it for noncommercial purposes and submit changes through pull requests. Include the license or its URL and any required notices when sharing copies.
+
+Commercial use requires separate permission. The license also permits certain uses by schools, charities and other organisations listed in its terms. Third-party dependencies retain their own licenses.

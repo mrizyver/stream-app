@@ -1,9 +1,10 @@
 import {app, BrowserWindow, ipcMain, screen} from 'electron'
 import {join} from 'node:path'
+import {readFileSync, writeFileSync} from 'node:fs'
+import {fitPip, floatingPanelHeight, pipRatio, validPipBox, type PipBox} from '../src/pip-position'
 import type {PipEvent, PipSnapshot} from '../src/contracts'
 
 const width = 320
-const height = 180
 const margin = 20
 const validName = (name: unknown) => typeof name === 'string' && name.length <= 64
 
@@ -11,7 +12,7 @@ function snapshot(value: PipSnapshot): PipSnapshot {
   if (!value || !validName(value.name)) {
     throw Error('Invalid floating preview.')
   }
-  const {name, frame, notice, media} = value
+  const {name, frame, notice, direction, media} = value
   if (frame !== undefined && (typeof frame !== 'string' || frame.length > 512 * 1024 ||
     !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(frame))) {
     throw Error('Invalid floating preview image.')
@@ -20,16 +21,27 @@ function snapshot(value: PipSnapshot): PipSnapshot {
     throw Error('Invalid floating preview notice.')
   }
   // Forward only the display fields, even if the caller supplied extra properties.
-  if (!media) return {name, frame, notice}
+  if (direction !== undefined && direction !== 'backward' && direction !== 'forward') {
+    throw Error('Invalid floating preview direction.')
+  }
+  if (!media) return {name, frame, notice, direction}
   const {camera, mic, busy} = media
   if (typeof camera !== 'boolean' || typeof mic !== 'boolean' || typeof busy !== 'boolean') {
     throw Error('Invalid floating preview controls.')
   }
-  return {name, frame, notice, media: {camera, mic, busy}}
+  return {name, frame, notice, direction, media: {camera, mic, busy}}
 }
 
-export function floatingPip(main: BrowserWindow, dist: string, page: string) {
+export function floatingPip(main: BrowserWindow, dist: string, page: string, backgroundTest = false) {
   const url = page + '?pip=1'
+  const file = join(app.getPath('userData'), 'pip-position.json')
+  let position: PipBox | undefined
+  try {
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    if (validPipBox(saved)) position = saved
+  } catch {
+    // The first preview has no saved position.
+  }
   let enabled = false
   let floating: BrowserWindow | undefined
   let latest: PipSnapshot | undefined
@@ -42,6 +54,10 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
 
   function dismiss(manual = false) {
     const window = floating
+    if (window && position) {
+      try { writeFileSync(file, JSON.stringify(position), {mode: 0o600}) }
+      catch { /* Keep the position in memory when the profile is read-only. */ }
+    }
     floating = undefined
     latest = undefined
     ready = false
@@ -54,13 +70,22 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
     if (window && !window.isDestroyed()) window.destroy()
   }
 
+  function bounds(box: PipBox) {
+    const target = {x: Math.round(box.left), y: Math.round(box.top), width: Math.round(box.width),
+      height: Math.round(box.width / pipRatio) + floatingPanelHeight}
+    const {workArea} = screen.getDisplayMatching(target)
+    const fitted = fitPip(box, workArea, margin, floatingPanelHeight)
+    return {x: Math.round(fitted.left), y: Math.round(fitted.top), width: Math.round(fitted.width),
+      height: Math.round(fitted.width / pipRatio) + floatingPanelHeight}
+  }
+
   function show() {
     if (!enabled || floating || main.isDestroyed() || main.isFocused()) return
     const {workArea} = screen.getDisplayMatching(main.getBounds())
     const window = new BrowserWindow({
-      x: workArea.x + workArea.width - width - margin,
-      y: workArea.y + workArea.height - height - margin,
-      width, height, show: false, frame: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
+      ...bounds(position ?? {left: workArea.x + workArea.width - width,
+        top: workArea.y + workArea.height - width / pipRatio - floatingPanelHeight, width}),
+      show: false, frame: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
       resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
       backgroundColor: '#111418', title: 'Roomtone preview',
       type: process.platform === 'darwin' ? 'panel' : undefined,
@@ -123,6 +148,12 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
   ipcMain.handle('pip-close', (event, ...args) => {
     if (trusted(event) && !args.length) dismiss(true)
   })
+  ipcMain.on('pip-arrange', (event, box: unknown, ...extra: unknown[]) => {
+    if (!trusted(event) || !visible || !ready || extra.length || !validPipBox(box)) return
+    const next = bounds(box)
+    floating!.setBounds(next)
+    position = {left: next.x, top: next.y, width: next.width}
+  })
   ipcMain.handle('pip-media', (event, kind: unknown, value: unknown, ...extra) => {
     if (!trusted(event) || !visible || !ready || main.isDestroyed() || extra.length ||
         (kind !== 'camera' && kind !== 'mic') || typeof value !== 'boolean') return
@@ -135,7 +166,9 @@ export function floatingPip(main: BrowserWindow, dist: string, page: string) {
       if (typeof value !== 'boolean') throw Error('Invalid floating preview setting.')
       enabled = value
       if (!enabled) return dismiss()
-      show()
+      // An unfocused test launch is not a transition away from the call.
+      // Explicit blur and minimize events still exercise the real panel.
+      if (!backgroundTest) show()
     },
     update(value: PipSnapshot) {
       if (!enabled || !floating) return

@@ -1,0 +1,295 @@
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  gap: 10px;
+  overflow: hidden;
+}
+.stage[data-layout="grid"] {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+}
+.stage[data-layout="grid"] > figure {
+  width: calc((100% + 10px) / var(--columns) - 10px);
+  height: calc((100% + 10px) / var(--rows) - 10px);
+}
+.stage[data-layout="sidebar"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(160px, 21%, 320px);
+  grid-template-rows: repeat(calc(var(--tiles) - 1), minmax(0, 1fr));
+}
+.stage[data-layout="sidebar"] > [data-focus="true"] { grid-row: 1 / -1; grid-column: 1 }
+.stage[data-layout="sidebar"] > figure:only-child { grid-column: 1 / -1 }
+.stage:is([data-layout="spotlight"], [data-layout="fullscreen"]) > figure[data-focus="false"] { display: none }
+.stage:is([data-layout="spotlight"], [data-layout="fullscreen"]) > figure { height: 100% }
+.stage[data-layout="fullscreen"] { background: black }
+.stage[data-layout="fullscreen"] > figure { border-radius: 0 }
+/* The fullscreen figure handles pointer activity. Keep a composited video
+   surface from intercepting the toolbar on platforms with native overlays. */
+.stage[data-layout="fullscreen"] > figure > video { pointer-events: none }
+.stage figure {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #191f29;
+  container-type: size;
+}
+.stage figure[data-kind="share"] { background: #050608 }
+.stage figure[data-kind="share"]:focus,
+.stage:has(> figure[data-kind="share"] ~ figure[data-kind="share"]) > [data-playback-target="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.playback-hint, .playback-feedback {
+  position: absolute;
+  pointer-events: none;
+  color: #eef1f5;
+}
+.playback-hint {
+  top: 12px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: #101318d9;
+  font-size: 13px;
+  max-width: calc(100% - 24px);
+}
+.playback-pulse {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  z-index: 3;
+  color: white;
+  background: #10131880;
+  border-radius: inherit;
+  /* The floating window can receive the clear event after its animation ends. */
+  animation: playback-fade 350ms ease-out forwards;
+}
+.playback-pulse svg {
+  height: 58%;
+  width: 58%;
+  animation: playback-feedback 350ms ease-out forwards;
+}
+@keyframes playback-fade {
+  0%, 60% { opacity: 1 }
+  to { opacity: 0 }
+}
+.playback-feedback { inset: 0; display: grid; place-items: center; z-index: 3 }
+.playback-feedback > span {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 70px;
+  height: 70px;
+  border-radius: 50%;
+  color: white;
+  background: #101318c9;
+  animation: playback-feedback 350ms ease-out forwards;
+}
+.playback-feedback [data-playback-feedback="error"] { color: #ffab9c }
+.playback-feedback > [data-playback-feedback="error"] { animation: none }
+.playback-access {
+  width: min(300px, 90vw);
+  max-height: 85vh;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #1b2028;
+  color: inherit;
+  box-shadow: 0 8px 28px #0008;
+}
+.playback-access .playback-grants { margin: 0; border: 0; padding: 0 }
+.playback-access button::after { top: auto; bottom: calc(100% + 6px) }
+.playback-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.playback-feedback [data-playback-feedback="error"] .playback-label {
+  top: calc(100% + 6px);
+  width: max-content;
+  max-width: 90cqw;
+  height: auto;
+  clip-path: none;
+  padding: 3px 8px;
+  background: #101318e6;
+  border-radius: 6px;
+  font-size: 13px;
+}
+@keyframes playback-feedback {
+  from { transform: scale(.86); opacity: .8 }
+  20%, 65% { transform: scale(1); opacity: 1 }
+  to { opacity: 0 }
+}
+@media (prefers-reduced-motion: reduce) {
+  .playback-feedback > span, .playback-pulse, .playback-pulse svg { animation: none }
+}
+@container (height < 160px) or (width < 240px) {
+  .playback-hint { top: 6px; left: 6px; font-size: 12px; padding: 2px 6px }
+  .playback-feedback > span { width: 48px; height: 48px }
+  .playback-feedback svg { width: 24px; height: 24px }
+}
+.stage figure[data-speaking="true"] { box-shadow: inset 0 0 0 2px var(--accent) }
+.stage figure[data-speaking="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.stage [data-kind="person"] video { object-fit: cover }
+.initial {
+  display: grid;
+  place-items: center;
+  width: clamp(24px, 33cqmin, 100px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  font-size: clamp(14px, 15cqmin, 42px);
+  font-weight: 500;
+  background: #39495b;
+  color: #e3ebf8;
+}
+.stage figure:nth-child(3n+2) .initial { background: #594338; color: #ffcfb4 }
+.stage figure:nth-child(3n+3) .initial { background: #344c48; color: #c4e5dc }
+.stage figcaption {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  max-width: calc(100% - 24px);
+  padding: 4px 9px;
+  background: #101318d9;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.stage figcaption :is(span, small) { overflow: hidden; text-overflow: ellipsis }
+.stage figcaption svg { flex-shrink: 0 }
+.stage figure > button {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  width: 36px;
+  height: 36px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .16s;
+  background: #101318e6;
+}
+.stage figure > button:hover { background: #303741 }
+.stage figure > button::after { top: auto; bottom: calc(100% + 6px) }
+.stage figure:is(:hover, :focus-within) > button, .stage figure > button:has(+ :popover-open) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.stage [data-kind="person"] > .tile-audio { top: 10px; bottom: auto; right: 10px; width: 32px; height: 32px }
+.stage [data-kind="person"] > .tile-audio::after { top: calc(100% + 6px); bottom: auto }
+.stage [data-kind="share"] > .tile-audio { right: 54px }
+.stage [data-kind="share"] > .playback-button { right: 54px }
+.stage [data-kind="share"]:has(> .tile-audio) > .playback-button { right: 96px }
+.stage [data-kind="share"] > figcaption { max-width: calc(100% - 156px) }
+.stage[data-layout="fullscreen"] > figure > button { top: 16px; right: 16px; bottom: auto; z-index: 3 }
+.stage[data-layout="fullscreen"] > figure > .tile-audio { right: 58px }
+.stage[data-layout="fullscreen"] > figure > .playback-button { right: 58px }
+.stage[data-layout="fullscreen"] > figure:has(> .tile-audio) > .playback-button { right: 100px }
+.stage[data-layout="fullscreen"] > figure > button::after { top: calc(100% + 6px); bottom: auto }
+.stage[data-layout="fullscreen"] > figure > figcaption { opacity: 0; transition: opacity .16s }
+.stage[data-layout="fullscreen"] > figure:is(:hover, :focus-within) > figcaption { opacity: 1 }
+.stage[data-layout="fullscreen"] .playback-hint { max-width: calc(100% - 168px) }
+.fullscreen-devices {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 32px;
+  background: #101318e6;
+  transition: opacity .16s;
+}
+@media (hover: hover) {
+  .fullscreen-devices[data-active="false"]:not(:hover, :has(:focus-visible, :popover-open)) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+.speaker-pip .tile-audio, .speaker-pip .audio-menu { pointer-events: auto }
+@container (height < 160px) {
+  .stage figcaption { bottom: 6px; left: 6px; max-width: calc(100% - 12px); padding: 2px 6px; font-size: 12px }
+  .stage [data-kind="share"] > button { bottom: 6px; right: 6px; width: 30px; height: 30px }
+  .stage [data-kind="share"] > figcaption { max-width: calc(100% - 120px) }
+  .stage [data-kind="share"] > .tile-audio { right: 42px }
+  .stage [data-kind="share"] > .playback-button { right: 42px }
+  .stage [data-kind="share"]:has(> .tile-audio) > .playback-button { right: 78px }
+}
+@container (height < 100px) or (width < 180px) {
+  .playback-hint { display: none }
+}
+@media (hover: none) {
+  .stage figure > button { opacity: 1; pointer-events: auto }
+}
+@container (height < 110px) {
+  .initial { align-self: start; margin-top: 6px; width: min(36px, 43cqh) }
+}
+
+.stage figure:has(> .seek-toggle) { --step: 42px }
+.stage figure > button[data-playback-button][aria-disabled="true"] {
+  color: #a7b0bf;
+  cursor: help;
+}
+.stage figure > button[data-playback-button][aria-disabled="true"]::after { content: none }
+.playback-explanation {
+  position: absolute;
+  bottom: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(340px, calc(100% - 24px));
+  padding: 12px 15px;
+  border: 1px solid #414b59;
+  border-radius: 10px;
+  background: #252c36;
+  box-shadow: 0 4px 14px #0006;
+  color: #f5f8ff;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  visibility: hidden;
+  z-index: 4;
+}
+.stage[data-layout="fullscreen"] .playback-explanation { top: 60px; bottom: auto }
+.stage figure:has(> button[data-playback-button][aria-disabled="true"]:is(:hover, :focus-visible)) > .playback-explanation {
+  visibility: visible;
+}
+.stage figure[data-kind="share"] > :is(.seek-backward, .seek-toggle, .seek-forward) {
+  left: 50%;
+  right: auto;
+  translate: -50%;
+}
+.stage figure[data-kind="share"] > .seek-backward { left: calc(50% - var(--step)) }
+.stage figure[data-kind="share"] > .seek-forward { left: calc(50% + var(--step)) }
+.stage figure:has(> .seek-toggle) > figcaption,
+.stage[data-layout="fullscreen"] figure:has(> .seek-toggle) .playback-hint {
+  max-width: calc(50% - 2 * var(--step));
+}
+@container (height < 160px) {
+  .stage figure:has(> .seek-toggle) { --step: 36px }
+}
+@container (width < 320px) {
+  .stage figure:has(> .seek-toggle) > button:not([data-playback-button]) {
+    bottom: calc(12px + var(--step));
+  }
+  .stage figure:has(> .seek-toggle) > figcaption { max-width: calc(100% - 24px) }
+  .stage figure:has(> .seek-toggle):is(:hover, :focus-within) > figcaption { opacity: 0 }
+}
