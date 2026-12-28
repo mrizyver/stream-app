@@ -170,6 +170,40 @@ test('a one-sided departure recovers the call without leaving the room', async (
   })
 })
 
+test('viewer camera probes an audio-only estimate and returns without leaving the call', async () => {
+  await twoCameraCall(async (sender, viewer) => {
+    const tile = sender.locator('figure[aria-label=Bea] video')
+    await expect(tile).toBeVisible()
+    // Keep real media flowing over loopback. Only replace the bandwidth
+    // feedback from the viewer, whose microphone and camera share one link.
+    await viewer.evaluate(() => {
+      const state = window as unknown as TestWindow & {estimate: number}
+      const pc = state.peers[0]
+      const original = pc.getStats.bind(pc)
+      state.estimate = 120000
+      pc.getStats = async () => {
+        // Chromium can materialize fresh report objects on each lookup.
+        const stats = new Map(await original())
+        for (const [id, report] of stats) {
+          if (report.type === 'candidate-pair') stats.set(id, {...report, availableOutgoingBitrate: state.estimate})
+          if (report.type === 'outbound-rtp') stats.set(id, {...report, qualityLimitationReason: 'none'})
+        }
+        return stats as RTCStatsReport
+      }
+    })
+    const plan = () => viewer.evaluate(() => (window as unknown as TestWindow).testBandwidthState('Alex'))
+    await expect.poll(plan, {timeout: 20000}).toEqual({camera: 0, share: 0, fps: 0})
+    await expect(tile).toHaveCount(0)
+    await expect.poll(plan, {timeout: 26000}).toEqual({camera: 180, share: 0, fps: 5})
+    await viewer.evaluate(() => Object.assign(window, {estimate: 5000000}))
+    await expect(tile).toBeVisible()
+    await expect.poll(async () => (await received(sender, 'figure[aria-label=Bea] video')).frames,
+      {timeout: 15000}).toBeGreaterThan(5)
+    await expect.poll(plan, {timeout: 30000}).toEqual({camera: 720, share: 0, fps: 30})
+    await expect(viewer.locator(share)).toBeVisible()
+  })
+})
+
 test('sustained 1080p30 presentation with two cameras', async ({}, info) => {
   const seconds = Number(process.env.ROOMTONE_PERFORMANCE_SECONDS ?? 0)
   test.skip(!seconds, 'Set ROOMTONE_PERFORMANCE_SECONDS to enable the sustained run')

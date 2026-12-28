@@ -38,7 +38,7 @@ export function bitrate(height: number, fps: number, screen: boolean) {
   return Math.round(baseline * fps / 30)
 }
 
-export type BandwidthState = {estimate: number; constrained: number; recovery: number}
+export type BandwidthState = {estimate: number; constrained: number; recovery: number; probeWait?: number}
 
 // Keep both feeds moving down to their minimums. Only then sacrifice a
 // camera to protect the screen. Respect user limits even during recovery.
@@ -91,6 +91,15 @@ export function updateBandwidth(previous: BandwidthState, settings: VideoSetting
   const tiers = levels(settings, sharing, cameras, audioTracks, cpuLimited)
   const index = tiers.findIndex(tier => tier.required <= estimate)
   const current = index < 0 ? tiers.length - 1 : index
+  // A paused camera leaves only microphone traffic. WebRTC can then hold
+  // its estimate near the audio rate indefinitely. Try the smallest camera
+  // tier briefly after a quiet period, and back off if it still cannot fit.
+  if (current === tiers.length - 1 && cameras && !sharing && audioTracks === 1 &&
+      available >= 96_000 && available < tiers[current - 1].required && !limited) {
+    const probeWait = (previous.probeWait ?? 0) + 1
+    if (probeWait >= 10) return {...hold, estimate: tiers[current - 1].required}
+    return {...hold, probeWait}
+  }
   // Chromium may report "none" while throttling. A single dip is common,
   // but an explicit bandwidth limitation warrants an immediate downgrade.
   if (current < tiers.length - 1 && available < tiers[current].required) {

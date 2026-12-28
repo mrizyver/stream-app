@@ -47,6 +47,23 @@ it('keeps a low-rate probe on a marginal path and restores video only with susta
   expect(plan(state.estimate)).toEqual({camera: 0, share: 240, fps: 5})
 })
 
+it('probes a camera-only link after an audio-only estimate stalls, with a bounded retry delay', () => {
+  let state = {estimate: 120_000, constrained: 0, recovery: 0}
+  function sample(available: number, limited = false) {
+    state = updateBandwidth(state, defaultVideoSettings, false, true, 1, available, limited, false)
+    return planVideo(defaultVideoSettings, false, true, 1, state.estimate)
+  }
+  for (let i = 0; i < 9; i++) expect(sample(120_000).camera).toBe(0)
+  expect(sample(120_000, true).camera).toBe(0)
+  for (let i = 0; i < 9; i++) expect(sample(120_000).camera).toBe(0)
+  expect(sample(120_000)).toEqual({camera: 180, share: 0, fps: 5})
+  expect(sample(120_000, true).camera).toBe(0)
+  for (let i = 0; i < 20; i++) expect(sample(80_000).camera).toBe(0)
+  for (let i = 0; i < 10; i++) sample(120_000)
+  for (let i = 0; i < 3; i++) sample(1_000_000)
+  expect(sample(1_000_000)).toEqual({camera: 480, share: 0, fps: 15})
+})
+
 it('requires sustained spare capacity for each upgrade, even after a long hold', () => {
   let state = {estimate: Infinity, constrained: 0, recovery: 0}
   const sample = (available: number, limited = false) => {

@@ -28,7 +28,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - name: Check signaling recovery, camera fallback, playback and PiP
-        run: npm run e2e -- tests/bandwidth.spec.ts tests/remote-playback.spec.ts tests/layout.spec.ts -g "signaling reconnect|one-sided departure|presenter camera remains|playback control starts|only the presenter|picture-in-picture controls|layouts focus" --reporter=list,github
+        run: npm run e2e -- tests/bandwidth.spec.ts tests/remote-playback.spec.ts tests/layout.spec.ts -g "signaling reconnect|one-sided departure|presenter camera remains|viewer camera probes|playback control starts|only the presenter|picture-in-picture controls|layouts focus" --reporter=list,github
       - name: Measure two muted Electron clients with a moving 1080p30 share and both cameras
         if: always()
         env:
