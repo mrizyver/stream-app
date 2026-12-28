@@ -1,6 +1,6 @@
 import {roomPort, webOrigin} from './ports'
 import {createRoomService} from '../../../services/rooms/index'
-import {test as base, expect, webkit, firefox, type Browser, type BrowserContext, type Page} from '@playwright/test'
+import {test as base, expect, webkit, firefox, type Browser, type BrowserContext, type Locator, type Page} from '@playwright/test'
 
 type Probe = {
   owner: string
@@ -239,7 +239,7 @@ export const test = base.extend<{client: (engine?: 'chrome' | 'webkit' | 'firefo
   },
 })
 
-export function button(page: Page, name: string) {
+export function button(page: Page | Locator, name: string) {
   return page.getByRole('button', {name, exact: true})
 }
 

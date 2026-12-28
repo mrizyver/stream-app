@@ -783,7 +783,9 @@ test('silent room with independent mixes, recovery and five participants', async
         ], {timeout: 15000})
         console.log(stdout.trim())
         await panel(sender, 'Stop sharing')
-        await expectSources(second, 2)
+        // Bea's return audio remains live alongside Alex's two microphones.
+        await expect.poll(async () => (await readings(second)).map(item => item.label).sort())
+          .toEqual(['Call return', 'Mic A', 'Mic B'])
       } finally {
         player.stdin.end()
       }

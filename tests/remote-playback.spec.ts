@@ -190,7 +190,7 @@ test('seek shortcuts and buttons respect focus, share selection, fullscreen and 
   await expect(back).toHaveCSS('opacity', '1')
   const checkButtons = async (tile: Locator) => {
     const {center, playback, overlap} = await tile.evaluate(figure => {
-      const buttons = [...figure.querySelectorAll(':scope > button')]
+      const buttons = [...figure.querySelectorAll(':scope > button, .fullscreen-devices > button')]
       const bounds = buttons.map(item => item.getBoundingClientRect())
       const overlap = bounds.some((a, i) => bounds.slice(i + 1).some(b =>
         a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom))
@@ -249,6 +249,7 @@ test('seek shortcuts and buttons respect focus, share selection, fullscreen and 
   await clearFocus(guest.page)
   await guest.page.keyboard.press('ArrowRight')
   await expect.poll(() => seeks(other)).toEqual(['forward'])
+  await chris.hover()
   await button(chris, 'Exit fullscreen').click()
   await expect(guest.page.locator('.stage')).toHaveAttribute('data-layout', 'sidebar')
   await host.client.evaluate(() => { (globalThis as unknown as {mock: Mock}).mock.unavailable = true })
@@ -501,6 +502,8 @@ test('only the presenter requests playback access, and can retry a denial withou
   expect(await host.requests()).toBe(3)
   await own.hover()
   await button(own, 'Exit fullscreen').click()
+  await expect(host.page.locator('.stage')).not.toHaveAttribute('data-layout', 'fullscreen')
+  await expect.poll(() => host.page.evaluate(() => !!document.fullscreenElement)).toBe(false)
   await button(host.page, 'Stop sharing').click()
   await expect(own).toHaveCount(0)
   await clearFocus(host.page)
@@ -665,7 +668,7 @@ test('picture-in-picture controls change only the local camera and microphone', 
   await own.hover()
   await button(own, 'Fullscreen').click()
   await own.hover()
-  const controls = own.getByRole('group', {name: 'Camera and microphone'})
+  const controls = own.getByRole('group', {name: 'Fullscreen controls'})
   await button(controls, 'Turn camera on').click()
   await expect(camera).toBeVisible()
   await expect(button(controls, 'Turn camera off')).toBeEnabled()

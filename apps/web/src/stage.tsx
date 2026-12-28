@@ -4,7 +4,7 @@ import {Ellipsis, Maximize, Mic, MicOff, Minimize, MonitorUp, PictureInPicture2,
 import {defaultMix, type Device, type Source} from '../../../packages/roomtone-call/contracts'
 import {IconButton, Meter, soundIcon} from '../../../packages/roomtone-call/controls'
 import {useFullscreenControls} from '../../../packages/roomtone-call/fullscreen-controls'
-import {usePlaybackControl, type PlaybackShortcut} from '../../../packages/roomtone-call/share-controls'
+import {ShareControls, usePlaybackControl, type PlaybackShortcut} from '../../../packages/roomtone-call/share-controls'
 import type {Layout} from '../../../packages/roomtone-call/preferences'
 import {useSpeakers} from '../../../packages/roomtone-call/use-speakers'
 import {VideoFrame} from '../../../packages/roomtone-call/video-frame'
@@ -24,10 +24,18 @@ type Person = {id: string; name: string; camera?: MediaStreamTrack; muted: boole
 type Share = {id: string; sourceId: string; owner: string; name: string; track: MediaStreamTrack; muted: boolean
   playback: Source['playback']}
 
-function ViewerControls({call, share, shortcut}: {call: WebCall; share: Share; shortcut: PlaybackShortcut}) {
+function FilmControls({call, share, shortcut, fullscreen, visible, devices, children}: {
+  call: WebCall; share: Share; shortcut: PlaybackShortcut; fullscreen: boolean; visible: boolean; devices: ReactNode; children: ReactNode
+}) {
+  const viewer = share.owner !== call.identity
   const {button, overlay} = usePlaybackControl(call, share.owner, share.sourceId, shortcut,
     {web: true, name: share.name, playback: share.playback})
-  return <>{button}{overlay}</>
+  return <>
+    <ShareControls fullscreen={fullscreen} visible={visible} playback={viewer && button} devices={devices}>
+      {children}
+    </ShareControls>
+    {viewer && overlay}
+  </>
 }
 
 function TileAudio({call, outputs, owner, name, shareId, onHelp}: Mixer & {
@@ -170,7 +178,6 @@ export function Stage({call, outputs, layout, onHelp, fullId, setFullId, deviceC
       await tile.requestFullscreen()
       if (document.fullscreenElement === tile) {
         setFullId(id)
-        showControls()
         tile.focus({preventScroll: true})
       }
     } catch {
@@ -201,16 +208,15 @@ export function Stage({call, outputs, layout, onHelp, fullId, setFullId, deviceC
         {share.muted ? <span>Film paused</span> : <VideoFrame track={share.track}/>}
         <figcaption><MonitorUp size={16} aria-hidden="true"/><span>Film</span><small>· {share.name}</small></figcaption>
         {fullscreen && audioRetry && <div className="fullscreen-audio" role="status">{audioRetry}</div>}
-        {share.owner !== call.identity && <ViewerControls call={call} share={share}
-          shortcut={selectedShare ? 'toggle' : !shortcut && share === incoming[0] ? 'select' : undefined}/>}
-        <TileAudio {...mixer} owner={share.owner} name={share.name} shareId={share.sourceId}/>
-        <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-          onClick={event => void toggleFullscreen(share.id, event.currentTarget.parentElement!)}/>
+        <FilmControls call={call} share={share} fullscreen={fullscreen} visible={controlsVisible} devices={deviceControls}
+          shortcut={share.owner === call.identity ? undefined : selectedShare ? 'toggle' : !shortcut && share === incoming[0] ? 'select' : undefined}>
+          <TileAudio {...mixer} owner={share.owner} name={share.name} shareId={share.sourceId}/>
+          <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            onClick={event => void toggleFullscreen(share.id, event.currentTarget.closest('figure')!)}/>
+        </FilmControls>
         {fullscreen && speaker && !hideSpeaker && <SpeakerPip name={speaker.name} preferences={call.preferences} close={() => setHideSpeaker(true)}>
           <PersonTile person={speaker} speaking={active.includes(speaker.id)} mixer={mixer}/>
         </SpeakerPip>}
-        {fullscreen && <div className="controls fullscreen-devices" role="group" aria-label="Camera and microphone"
-          data-active={controlsVisible}>{deviceControls}</div>}
       </figure>
     })}
     {!full && people.map(person => <PersonTile key={person.id} person={person} mixer={mixer}

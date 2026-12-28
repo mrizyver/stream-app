@@ -281,9 +281,10 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await expect(page.locator('.speaker-pip')).toBeVisible()
   await button(page, 'Resize speaker').press('Shift+Equal')
   await share.focus()
+  await freezeMedia()
   await page.mouse.move(20, 200)
   await expect(page.locator('.fullscreen-devices')).toHaveCSS('opacity', '1')
-  await screenshot('fullscreen-speaker.png')
+  await expect(page).toHaveScreenshot('fullscreen-speaker.png', {scale: 'css', animations: 'disabled', maxDiffPixels: 40})
   await page.locator('.speaker-pip').hover()
   await expect(page.locator('.speaker-pip')).toHaveScreenshot('fullscreen-controls.png', {scale: 'css', animations: 'disabled'})
   await share.hover()
@@ -476,13 +477,19 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await expect(pip.locator('figure[data-kind=person]')).toHaveCount(1)
   await expect(pip).toContainText('Alex')
   await guest.mouse.move(0, 0)
-  const devices = share.getByRole('group', {name: 'Camera and microphone'})
+  const devices = share.getByRole('group', {name: 'Fullscreen controls'})
   await expect(pip.locator('.device-pair, .pip-actions')).toHaveCount(0)
   await expect(devices).toHaveCSS('opacity', '1')
   const bar = (await devices.boundingBox())!
   const video = (await share.boundingBox())!
-  expect(bar.x + bar.width / 2).toBeCloseTo(video.x + video.width / 2, 0)
+  const playback = (await button(devices, 'Play or pause').boundingBox())!
+  expect(playback.x + playback.width / 2).toBeCloseTo(video.x + video.width / 2, 0)
+  expect((await button(devices, 'Camera devices').boundingBox())!.x).toBeGreaterThan(playback.x + playback.width)
+  await expect(button(devices, 'Stream audio for Alex')).toBeVisible()
+  await expect(button(devices, 'Exit fullscreen')).toBeVisible()
   expect(bar.y + bar.height).toBeCloseTo(video.y + video.height - 20, 0)
+  // The native fullscreen transition can move the pointer again as the window settles.
+  await expect(devices).toHaveAttribute('data-active', 'false', {timeout: 10000})
   await expect(devices).toHaveCSS('opacity', '0')
   await guest.mouse.move(30, 200)
   await expect(devices).toHaveCSS('opacity', '1')

@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState} from 'react'
+import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode} from 'react'
 import {CircleAlert, CirclePlay, Pause, Play, RotateCcw, RotateCw} from 'lucide-react'
 import type {PlaybackAction, SeekDirection, SharePlayback} from './contracts'
 import {IconButton} from './controls'
@@ -21,6 +21,17 @@ const feedback = {
 }
 
 export type PlaybackShortcut = 'toggle' | 'select' | undefined
+
+export function ShareControls({fullscreen, visible, playback, devices, children}: {
+  fullscreen: boolean; visible: boolean; playback?: ReactNode; devices: ReactNode; children: ReactNode
+}) {
+  if (!fullscreen) return <>{playback}{children}</>
+  return <div className="controls fullscreen-devices" role="group" aria-label="Fullscreen controls" data-active={visible}>
+    {playback}
+    {devices}
+    {children}
+  </div>
+}
 
 function reservedArrow(event: KeyboardEvent) {
   if (document.querySelector('dialog:modal, :popover-open')) return true

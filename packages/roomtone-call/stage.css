@@ -199,11 +199,6 @@
 .stage [data-kind="share"] > .playback-button { right: 54px }
 .stage [data-kind="share"]:has(> .tile-audio) > .playback-button { right: 96px }
 .stage [data-kind="share"] > figcaption { max-width: calc(100% - 156px) }
-.stage[data-layout="fullscreen"] > figure > button { top: 16px; right: 16px; bottom: auto; z-index: 3 }
-.stage[data-layout="fullscreen"] > figure > .tile-audio { right: 58px }
-.stage[data-layout="fullscreen"] > figure > .playback-button { right: 58px }
-.stage[data-layout="fullscreen"] > figure:has(> .tile-audio) > .playback-button { right: 100px }
-.stage[data-layout="fullscreen"] > figure > button::after { top: calc(100% + 6px); bottom: auto }
 .stage[data-layout="fullscreen"] > figure > figcaption { opacity: 0; transition: opacity .16s }
 .stage[data-layout="fullscreen"] > figure:is(:hover, :focus-within) > figcaption { opacity: 1 }
 .stage[data-layout="fullscreen"] .playback-hint { max-width: calc(100% - 168px) }
@@ -218,6 +213,31 @@
   border-radius: 32px;
   background: #101318e6;
   transition: opacity .16s;
+  flex-wrap: nowrap;
+  gap: 8px;
+  max-width: calc(100% - 16px);
+}
+.fullscreen-devices > .device-pair + .tile-audio,
+.fullscreen-devices > .device-pair + .playback-button { margin-left: 10px }
+.fullscreen-devices > .seek-forward { margin-right: 10px }
+/* Keep the middle playback button on the video centerline. The toolbar
+   sits above the movable speaker tile, even when their bounds overlap. */
+@container (width >= 660px) {
+  .fullscreen-devices:has(> .seek-toggle) {
+    --trailing: 206px; /* Device pairs, exit button and spacing. */
+    left: calc(50% + var(--trailing) / 2);
+  }
+  .fullscreen-devices:has(> .seek-toggle):has(> .tile-audio, > .playback-button) { --trailing: 264px }
+}
+@container (width < 440px) {
+  .fullscreen-devices { gap: 4px; padding-inline: 8px }
+  .fullscreen-devices > .seek-forward,
+  .fullscreen-devices > .device-pair + :is(.tile-audio, .playback-button) { margin-inline: 0 }
+  .fullscreen-devices > button, .fullscreen-devices .device-pair > button:not(.device-arrow) { width: 34px; height: 34px }
+  .fullscreen-devices .device-arrow { width: 20px }
+}
+@container (width < 400px) {
+  .fullscreen-devices { flex-wrap: wrap; justify-content: center; width: min(250px, 96%); border-radius: 20px }
 }
 @media (hover: hover) {
   .fullscreen-devices[data-active="false"]:not(:hover, :has(:focus-visible, :popover-open)) {
@@ -245,11 +265,11 @@
 }
 
 .stage figure:has(> .seek-toggle) { --step: 42px }
-.stage figure > button[data-playback-button][aria-disabled="true"] {
+.stage button[data-playback-button][aria-disabled="true"] {
   color: #a7b0bf;
   cursor: help;
 }
-.stage figure > button[data-playback-button][aria-disabled="true"]::after { content: none }
+.stage button[data-playback-button][aria-disabled="true"]::after { content: none }
 .playback-explanation {
   position: absolute;
   bottom: 56px;
@@ -268,8 +288,8 @@
   visibility: hidden;
   z-index: 4;
 }
-.stage[data-layout="fullscreen"] .playback-explanation { top: 60px; bottom: auto }
-.stage figure:has(> button[data-playback-button][aria-disabled="true"]:is(:hover, :focus-visible)) > .playback-explanation {
+.fullscreen-devices .playback-explanation { bottom: calc(100% + 8px); width: min(340px, 90cqw) }
+:is(.stage figure, .fullscreen-devices):has(> button[data-playback-button][aria-disabled="true"]:is(:hover, :focus-visible)) > .playback-explanation {
   visibility: visible;
 }
 .stage figure[data-kind="share"] > :is(.seek-backward, .seek-toggle, .seek-forward) {

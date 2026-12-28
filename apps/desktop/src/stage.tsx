@@ -2,6 +2,7 @@ import {useEffect, useState, type ReactNode} from 'react'
 import type {RemoteVideoTrack} from 'livekit-client'
 import {VideoFrame} from '../../../packages/roomtone-call/video-frame'
 import {useFullscreenControls} from '../../../packages/roomtone-call/fullscreen-controls'
+import {ShareControls} from '../../../packages/roomtone-call/share-controls'
 import {useSpeakers} from '../../../packages/roomtone-call/use-speakers'
 export {useSpeakers}
 import {Maximize, Minimize, MicOff, MonitorUp} from 'lucide-react'
@@ -63,18 +64,17 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
     }}>
     {share.muted ? <span>Screen paused for a slow connection</span> : <VideoFrame {...share}/>}
     <figcaption><MonitorUp size={16} aria-hidden="true"/><span>{share.label}</span><small>· {share.name}</small></figcaption>
-    {button}
-    {share.owner === call.identity && <PlaybackAccess call={call} shareId={share.sourceId}/>}
-    <TileAudio call={call} outputs={outputs} owner={share.owner} name={share.name} shareId={share.sourceId}/>
-    <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-      onClick={event => toggleFullscreen(share.id, event.currentTarget.parentElement!)}/>
+    <ShareControls fullscreen={fullscreen} visible={controlsVisible} playback={button} devices={deviceControls}>
+      {share.owner === call.identity && <PlaybackAccess call={call} shareId={share.sourceId}/>}
+      <TileAudio call={call} outputs={outputs} owner={share.owner} name={share.name} shareId={share.sourceId}/>
+      <IconButton icon={fullscreen ? Minimize : Maximize} label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+        onClick={event => toggleFullscreen(share.id, event.currentTarget.closest('figure')!)}/>
+    </ShareControls>
     {fullscreen && speaker && !hideSpeaker && <SpeakerPip name={speaker.name} preferences={call.preferences}
       close={() => setHideSpeaker(true)}>
       <PersonTile call={call} outputs={outputs} person={{...speaker, notice: call.playbackNotice?.id,
         direction: call.playbackNotice?.direction}} speaking={speaking}/>
     </SpeakerPip>}
-    {fullscreen && <div className="controls fullscreen-devices" role="group" aria-label="Camera and microphone"
-      data-active={controlsVisible}>{deviceControls}</div>}
     {overlay}
   </figure>
 }

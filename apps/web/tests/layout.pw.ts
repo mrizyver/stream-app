@@ -357,6 +357,28 @@ test('fullscreen speaker buttons work by pointer without dragging the tile', asy
   const speaker = viewer.locator('.speaker-pip')
   await speaker.hover()
   const controls = viewer.locator('.fullscreen-devices')
+  const play = button(controls, 'Play or pause')
+  const center = (await play.boundingBox())!
+  expect(center.x + center.width / 2).toBeCloseTo((await viewer.locator('figure:fullscreen').boundingBox())!.width / 2, 0)
+  await play.hover()
+  await expect(controls.getByRole('tooltip')).toBeVisible()
+  const exit = button(controls, 'Exit fullscreen')
+  const bounds = (await exit.boundingBox())!
+  const savedPosition = await speaker.getAttribute('style')
+  await speaker.evaluate((element, position) => {
+    Object.assign(element.style, {left: position.x - 100 + 'px', top: position.y - 90 + 'px', right: 'auto', bottom: 'auto'})
+  }, bounds)
+  await exit.click({trial: true})
+  await button(controls, 'Stream audio for Alex').click()
+  await expect(controls.getByLabel('Stream sound volume')).toBeVisible()
+  await viewer.keyboard.press('Escape')
+  await speaker.evaluate((element, style) => element.setAttribute('style', style!), savedPosition)
+  await viewer.locator('figure:fullscreen').focus()
+  await viewer.mouse.move(10, 100)
+  await expect(controls).toHaveCSS('opacity', '0')
+  await viewer.mouse.move(20, 100)
+  await expect(controls).toHaveCSS('opacity', '1')
+  await speaker.hover()
   await expect(speaker.locator('.pip-actions')).toHaveCount(0)
   const close = button(viewer, 'Close picture-in-picture')
   const box = (await speaker.boundingBox())!
