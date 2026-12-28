@@ -1,5 +1,5 @@
 import {expect, it} from 'vitest'
-import {defaultVideoSettings, encoderLoad, planVideo, screenConstraints, updateBandwidth} from './quality'
+import {defaultVideoSettings, encoderLoad, planVideo, screenConstraints, screenLoad, updateBandwidth, type ScreenLoad} from './quality'
 
 it('reduces video under sustained encoder load and waits for recovery before restoring it', () => {
   let load = encoderLoad({reduced: false, samples: 0}, true)
@@ -47,21 +47,36 @@ it('keeps a low-rate probe on a marginal path and restores video only with susta
   expect(plan(state.estimate)).toEqual({camera: 0, share: 240, fps: 5})
 })
 
-it('probes a camera-only link after an audio-only estimate stalls, with a bounded retry delay', () => {
+it.each([0, 1])('keeps a camera moving through low estimates with %i audio tracks', audio => {
   let state = {estimate: 120_000, constrained: 0, recovery: 0}
   function sample(available: number, limited = false) {
-    state = updateBandwidth(state, defaultVideoSettings, false, true, 1, available, limited, false)
-    return planVideo(defaultVideoSettings, false, true, 1, state.estimate)
+    state = updateBandwidth(state, defaultVideoSettings, false, true, audio, available, limited, false)
+    return planVideo(defaultVideoSettings, false, true, audio, state.estimate)
   }
-  for (let i = 0; i < 9; i++) expect(sample(120_000).camera).toBe(0)
-  expect(sample(120_000, true).camera).toBe(0)
-  for (let i = 0; i < 9; i++) expect(sample(120_000).camera).toBe(0)
-  expect(sample(120_000)).toEqual({camera: 180, share: 0, fps: 5})
+  for (let i = 0; i < 20; i++) expect(sample(120_000)).toEqual({camera: 180, share: 0, fps: 5})
   expect(sample(120_000, true).camera).toBe(0)
   for (let i = 0; i < 20; i++) expect(sample(80_000).camera).toBe(0)
   for (let i = 0; i < 10; i++) sample(120_000)
   for (let i = 0; i < 3; i++) sample(1_000_000)
   expect(sample(1_000_000)).toEqual({camera: 480, share: 0, fps: 15})
+})
+
+it('distinguishes intermittent screen stalls from static content and waits for stable recovery', () => {
+  let state: ScreenLoad = {reduced: false, samples: []}
+  for (const fraction of [0, 0, 0, 1, 0, 0, 0, 0]) state = screenLoad(state, fraction)
+  expect(state.reduced).toBe(false)
+  for (const fraction of [1, 1, 1, .5, 1, .6, 1, .4]) state = screenLoad(state, fraction)
+  expect(state.reduced).toBe(true)
+  for (let i = 0; i < 29; i++) state = screenLoad(state, 1)
+  expect(state.reduced).toBe(true)
+  expect(screenLoad(state, 1).reduced).toBe(false)
+})
+
+it('responds to persistent packet queueing even at full frame rate', () => {
+  let state: ScreenLoad = {reduced: false, samples: []}
+  for (const delay of [100, 25, 115, 10]) state = screenLoad(state, 1, delay)
+  expect(state.reduced).toBe(false)
+  expect(screenLoad(state, 1, 90).reduced).toBe(true)
 })
 
 it('requires sustained spare capacity for each upgrade, even after a long hold', () => {

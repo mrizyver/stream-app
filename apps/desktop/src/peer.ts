@@ -1,12 +1,13 @@
 import {decodeSource, encodeSource, type Source} from './contracts'
-import {bitrate, encoderLoad, planVideo, updateBandwidth, type VideoPlan, type VideoSettings} from './quality'
+import {bitrate, encoderLoad, planVideo, screenLoad, updateBandwidth, type ScreenLoad, type VideoPlan, type VideoSettings} from './quality'
 
 export type Participant = {identity: string; name: string}
 export type Publication = {source: Source; track: MediaStreamTrack; muted: boolean}
 export type RemoteSource = Publication & {receiver: RTCRtpReceiver}
 type Metadata = {mid: string; name: string; muted: boolean}
 type InboundSample = {bytes: number; frames: number; freezes: number; freezeMs: number; unchanged: number; timestamp: number}
-type EncoderSample = {captured: number; encoded: number; sent: number; time: number; timestamp: number}
+type EncoderSample = {captured: number; encoded: number; sent: number; time: number; timestamp: number;
+  packets: number; sendDelay: number}
 type Signal = {
   description?: RTCSessionDescriptionInit
   candidate?: RTCIceCandidateInit
@@ -74,6 +75,7 @@ export class Peer {
   private lastPlan = ''
   private load = {reduced: false, samples: 0}
   private cameraLoad = {reduced: false, samples: 0}
+  private screenLoad: ScreenLoad = {reduced: false, samples: []}
   private lastMetadata = ''
   private disconnectedAt = 0
   private restarts = 0
@@ -409,12 +411,15 @@ export class Peer {
     if (this.lastPlan !== sourcesKey) {
       this.lastPlan = sourcesKey
       this.bandwidth = {...this.bandwidth, constrained: 0, recovery: 0}
+      this.screenLoad = {reduced: false, samples: []}
     }
+    if (this.override !== null) this.screenLoad = {reduced: false, samples: []}
     if (!sharing || !camera || !settings.adaptive || this.override !== null) {
       this.cameraLoad = {reduced: false, samples: 0}
     }
-    const plan = planVideo(settings, sharing, camera, audio, this.override ?? this.bandwidth.estimate, this.load.reduced)
-    if (this.cameraLoad.reduced && plan.camera) plan.camera = Math.min(plan.camera, 480)
+    const plan = planVideo(this.effectiveSettings(settings), sharing, camera, audio,
+      this.override ?? this.bandwidth.estimate, this.load.reduced)
+    if ((this.cameraLoad.reduced || this.screenLoad.reduced) && plan.camera) plan.camera = Math.min(plan.camera, 480)
     const changed = JSON.stringify(plan) !== JSON.stringify(this.plan)
     for (const [entry, sender] of this.senders) {
       if (this.closed || this.senders.get(entry) !== sender) continue
@@ -426,7 +431,8 @@ export class Peer {
       const sound = entry.track.kind === 'audio'
       const priority = sound ? 'high' : screen ? 'medium' : 'low'
       const active = sound || height > 0
-      const fps = this.cameraLoad.reduced && !screen ? Math.min(plan.fps || 15, 15) : plan.fps || 15
+      const fps = (this.cameraLoad.reduced || this.screenLoad.reduced) && !screen
+        ? Math.min(plan.fps || 15, 15) : plan.fps || 15
       const maximum = sound ? (entry.source.kind === 'mic' ? 64_000 : 128_000) :
         bitrate(height || 480, fps, screen)
       const actual = entry.track.getSettings().height ?? (screen ? settings.share : settings.camera)
@@ -460,6 +466,12 @@ export class Peer {
       this.send({sources})
     }
     if (changed) this.changed()
+  }
+
+  private effectiveSettings(settings: VideoSettings): VideoSettings {
+    if (!this.screenLoad.reduced) return settings
+    return {...settings, camera: 480, share: settings.share === 1080 ? 720 : settings.share,
+      fps: settings.fps > 24 ? 24 : settings.fps}
   }
 
   private diagnose(stats: RTCStatsReport) {
@@ -518,7 +530,8 @@ export class Peer {
     if (!source || typeof source.frames !== 'number' || report.framesEncoded === undefined ||
         report.framesSent === undefined || report.totalEncodeTime === undefined) return
     const sample = {captured: source.frames, encoded: report.framesEncoded, sent: report.framesSent,
-      time: report.totalEncodeTime, timestamp: report.timestamp}
+      time: report.totalEncodeTime, timestamp: report.timestamp,
+      packets: report.packetsSent ?? 0, sendDelay: report.totalPacketSendDelay ?? 0}
     const previous = this.encoders.get(report.id)
     this.encoders.set(report.id, sample)
     if (!previous || !this.plan.fps || report.active === false) return
@@ -531,7 +544,17 @@ export class Peer {
     const sender = this.connection.getTransceivers().find(item => item.mid === report.mid)?.sender
     const fps = sender?.getParameters().encodings[0]?.maxFramerate ?? this.plan.fps
     const expected = Math.min(captured, elapsed * fps)
-    if (elapsed <= 0 || expected < 10 || encoded < 0 || sent < 0 || sent >= expected * .7) return
+    if (elapsed <= 0 || captured < 0 || encoded < 0 || sent < 0) return
+    const screen = [...this.senders].some(([entry, output]) => output === sender && entry.source.kind === 'share')
+    if (screen && this.settings().adaptive && this.override === null && report.qualityLimitationReason !== 'bandwidth') {
+      const packets = sample.packets - previous.packets
+      const queueMs = packets > 0 ? 1000 * (sample.sendDelay - previous.sendDelay) / packets : 0
+      const fraction = Math.min(captured, sent) / (elapsed * fps)
+      // The encoder can keep up while packets wait several frame intervals
+      // for transmission. Reduce the workload before receiver playback stalls.
+      this.screenLoad = screenLoad(this.screenLoad, fraction, queueMs)
+    }
+    if (expected < 10 || sent >= expected * .7) return
     const codec = stats.get(report.codecId ?? '')?.mimeType
     const name = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'].includes(codec) ? codec : 'unknown'
     const mean = Math.round(1000 * (sample.time - previous.time) / Math.max(1, encoded))
@@ -560,6 +583,7 @@ export class Peer {
     }
     if (pc.connectionState !== 'connected') return
     const stats = await pc.getStats()
+    const screenReduced = this.screenLoad.reduced
     const encoderOverrun = this.diagnose(stats)
     this.align(stats)
     if (this.override !== null || !this.settings().adaptive) return
@@ -591,7 +615,11 @@ export class Peer {
         this.bandwidth = {estimate: current, constrained: 0, recovery: 0}
       }
     }
-    if (cameraReduced !== this.cameraLoad.reduced || reduced !== this.load.reduced) await this.applyPlan()
+    if (screenReduced !== this.screenLoad.reduced) {
+      this.log(screenReduced ? 'screen delivery recovered' : 'screen frame or packet delays, reducing video load')
+    }
+    if (cameraReduced !== this.cameraLoad.reduced || reduced !== this.load.reduced ||
+        screenReduced !== this.screenLoad.reduced) await this.applyPlan()
     if (available === undefined) {
       this.bandwidth = {...this.bandwidth, constrained: 0, recovery: 0}
       return
@@ -599,7 +627,7 @@ export class Peer {
     if (++this.samples < 5 && !limited) return
     const entries = [...this.senders.keys()]
     const previous = this.bandwidth.estimate
-    this.bandwidth = updateBandwidth(this.bandwidth, this.settings(),
+    this.bandwidth = updateBandwidth(this.bandwidth, this.effectiveSettings(this.settings()),
       entries.some(entry => entry.source.kind === 'share'), entries.some(entry => entry.source.kind === 'camera'),
       entries.filter(entry => entry.track.kind === 'audio').length, available, limited, this.load.reduced)
     if (previous !== this.bandwidth.estimate) await this.applyPlan()

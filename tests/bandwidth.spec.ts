@@ -170,10 +170,17 @@ test('a one-sided departure recovers the call without leaving the room', async (
   })
 })
 
-test('viewer camera probes an audio-only estimate and returns without leaving the call', async () => {
+test('viewer camera probes an audio-only estimate without disappearing', async () => {
   await twoCameraCall(async (sender, viewer) => {
     const tile = sender.locator('figure[aria-label=Bea] video')
     await expect(tile).toBeVisible()
+    await tile.evaluate(video => {
+      const state = window as unknown as {cameraRemoved: boolean}
+      state.cameraRemoved = false
+      new MutationObserver(() => {
+        if (!video.isConnected) state.cameraRemoved = true
+      }).observe(document.body, {subtree: true, childList: true})
+    })
     // Keep real media flowing over loopback. Only replace the bandwidth
     // feedback from the viewer, whose microphone and camera share one link.
     await viewer.evaluate(() => {
@@ -192,14 +199,16 @@ test('viewer camera probes an audio-only estimate and returns without leaving th
       }
     })
     const plan = () => viewer.evaluate(() => (window as unknown as TestWindow).testBandwidthState('Alex'))
-    await expect.poll(plan, {timeout: 20000}).toEqual({camera: 0, share: 0, fps: 0})
-    await expect(tile).toHaveCount(0)
-    await expect.poll(plan, {timeout: 26000}).toEqual({camera: 180, share: 0, fps: 5})
+    await expect.poll(plan, {timeout: 20000}).toEqual({camera: 180, share: 0, fps: 5})
+    const before = (await received(sender, 'figure[aria-label=Bea] video')).frames
+    await expect.poll(async () => (await received(sender, 'figure[aria-label=Bea] video')).frames,
+      {timeout: 15000}).toBeGreaterThan(before + 10)
     await viewer.evaluate(() => Object.assign(window, {estimate: 5000000}))
     await expect(tile).toBeVisible()
     await expect.poll(async () => (await received(sender, 'figure[aria-label=Bea] video')).frames,
       {timeout: 15000}).toBeGreaterThan(5)
     await expect.poll(plan, {timeout: 30000}).toEqual({camera: 720, share: 0, fps: 30})
+    expect(await sender.evaluate(() => (window as unknown as {cameraRemoved: boolean}).cameraRemoved)).toBe(false)
     await expect(viewer.locator(share)).toBeVisible()
   })
 })

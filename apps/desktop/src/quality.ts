@@ -38,7 +38,7 @@ export function bitrate(height: number, fps: number, screen: boolean) {
   return Math.round(baseline * fps / 30)
 }
 
-export type BandwidthState = {estimate: number; constrained: number; recovery: number; probeWait?: number}
+export type BandwidthState = {estimate: number; constrained: number; recovery: number}
 
 // Keep both feeds moving down to their minimums. Only then sacrifice a
 // camera to protect the screen. Respect user limits even during recovery.
@@ -91,14 +91,12 @@ export function updateBandwidth(previous: BandwidthState, settings: VideoSetting
   const tiers = levels(settings, sharing, cameras, audioTracks, cpuLimited)
   const index = tiers.findIndex(tier => tier.required <= estimate)
   const current = index < 0 ? tiers.length - 1 : index
-  // A paused camera leaves only microphone traffic. WebRTC can then hold
-  // its estimate near the audio rate indefinitely. Try the smallest camera
-  // tier briefly after a quiet period, and back off if it still cannot fit.
-  if (current === tiers.length - 1 && cameras && !sharing && audioTracks === 1 &&
-      available >= 96_000 && available < tiers[current - 1].required && !limited) {
-    const probeWait = (previous.probeWait ?? 0) + 1
-    if (probeWait >= 10) return {...hold, estimate: tiers[current - 1].required}
-    return {...hold, probeWait}
+  // A quiet camera can leave the estimate near the audio rate. Keep a
+  // small moving picture on a healthy link so WebRTC can probe continuously.
+  if (cameras && !sharing && audioTracks <= 1 && !limited && available >= 96_000) {
+    const minimum = tiers.at(-2)!.required
+    available = Math.max(available, minimum)
+    if (current === tiers.length - 1) return {...hold, estimate: minimum}
   }
   // Chromium may report "none" while throttling. A single dip is common,
   // but an explicit bandwidth limitation warrants an immediate downgrade.
@@ -111,4 +109,19 @@ export function updateBandwidth(previous: BandwidthState, settings: VideoSetting
   // Three consecutive samples with spare capacity buy exactly one tier.
   if (previous.recovery < 2) return {...hold, recovery: previous.recovery + 1}
   return {...hold, estimate: next.required}
+}
+
+// A static desktop may legitimately send no frames. Look for repeated
+// shortfalls during motion and allow a full minute of smooth delivery
+// before increasing the load again.
+export type ScreenLoad = {reduced: boolean; samples: ('smooth' | 'slow' | 'queued' | 'normal')[]}
+
+export function screenLoad(previous: ScreenLoad, fraction: number, queueMs = 0): ScreenLoad {
+  const sample = queueMs >= 80 ? 'queued' : fraction >= .8 ? 'smooth' : fraction < .7 ? 'slow' : 'normal'
+  const samples = previous.samples.concat(sample).slice(previous.reduced ? -30 : -10)
+  const reduced = previous.reduced
+    ? samples.length < 30 || samples.some(value => value !== 'smooth')
+    : samples.filter(value => value === 'queued').length >= 3 ||
+      (samples.filter(value => value === 'smooth').length >= 3 && samples.filter(value => value === 'slow').length >= 3)
+  return {reduced, samples: reduced === previous.reduced ? samples : []}
 }

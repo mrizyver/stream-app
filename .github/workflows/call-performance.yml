@@ -3,7 +3,7 @@ name: Call performance and recovery
 on:
   workflow_dispatch:
   push:
-    branches: [call-performance, call-recovery-checks, call-freeze-checks, call-freeze-soak]
+    branches: [call-performance, call-recovery-checks, call-freeze-checks, call-freeze-soak, call-macos-soak]
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-11-arm]
+        os: ${{ fromJSON(github.ref_name == 'call-macos-soak' && '["macos-15"]' || '["macos-15","windows-11-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -43,6 +43,7 @@ jobs:
           for(const file of globSync('test-results/**/summary.json')){
             const result=JSON.parse(readFileSync(file,'utf8'));
             for(const feed of result.results) console.log('::notice::'+feed.feed+' '+feed.meanFps+' fps, missing '+feed.missingMs+' ms, freeze '+feed.freezeMs+' ms, longest decode stall '+feed.longestStallMs+' ms, rendered '+feed.rendered+' frames, longest render gap '+feed.longestRenderGapMs+' ms');
+            for(const feed of result.results) console.log('::notice::'+feed.feed+' paused '+feed.pausedMs+' ms, missing while planned '+feed.missingWhilePlannedMs+' ms, missing events '+feed.missingEvents+', longest absence '+feed.longestMissingMs+' ms, 500 ms gaps '+feed.renderGaps+', plan duration by height '+JSON.stringify(feed.planMs));
             console.log('::notice::'+result.samples+' samples, CPU limited '+result.cpuLimitedSamples+', bandwidth limited '+result.bandwidthLimitedSamples+', disconnected '+result.disconnectedSamples+', hidden '+result.hiddenSamples);
             const share=result.results[0];
             console.log('::notice::'+result.seconds+' seconds, '+share.codec+' '+share.encoder+', captured '+share.captured+', encoded '+share.encoded+', sent '+share.sent+', received '+share.received+', decoded '+share.frames+', lost '+share.lost+', dropped '+share.dropped);

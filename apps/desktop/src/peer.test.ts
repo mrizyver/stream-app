@@ -170,6 +170,31 @@ it('reduces camera work before reducing a presentation under sustained encoder p
   } finally { peer.close() }
 })
 
+it('reduces a moving presentation after recurring input dips without stopping either feed', async () => {
+  const {peer, source, encoder, screen} = recoveryPeer()
+  try {
+    for (const kind of ['camera', 'share'] as const) {
+      await peer.publish({source: {id: kind, kind, label: kind}, muted: false,
+        track: {kind: 'video', enabled: true, getSettings: () => ({height: kind === 'camera' ? 720 : 1080})} as MediaStreamTrack})
+    }
+    encoder.mid = '3'
+    await vi.advanceTimersByTimeAsync(2000)
+    for (const frames of [60, 60, 60, 8, 60, 30, 60, 25]) {
+      source.frames += frames
+      encoder.framesEncoded += frames
+      encoder.framesSent += frames
+      encoder.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(peer.plan).toEqual({camera: 480, share: 720, fps: 24})
+    expect(screen.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
+      encodings: [expect.objectContaining({active: true, maxFramerate: 24, scaleResolutionDownBy: 1.5})],
+    }))
+    await peer.setBandwidth(10_000_000)
+    expect(peer.plan).toEqual({camera: 720, share: 1080, fps: 30})
+  } finally { peer.close() }
+})
+
 it('keeps negotiated device senders independent and reserves separate slots for screen media', async () => {
   vi.useFakeTimers()
   const slots: {sender: {replaceTrack: ReturnType<typeof vi.fn>}; mid: string}[] = []

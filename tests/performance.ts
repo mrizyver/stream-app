@@ -108,16 +108,22 @@ function summarize(rows: Row[], feed: Feed) {
   let missing = 0, paused = 0, stalled = 0, longest = 0, run = 0, frames = 0, bytes = 0, gaps = 0
   let changes = 0, missingEvents = 0, stallEvents = 0, rendered = 0, freezeMs = 0, dropped = 0, lost = 0
   const heights: Record<number, number> = {}
+  const planMs: Record<number, number> = {}
+  let missingWhilePlannedMs = 0, longestMissingMs = 0, missingRun = 0
   for (let i = 1; i < values.length; i++) {
     const previous = values[i - 1], current = values[i]
     const duration = current.ms - previous.ms
     const count = Math.max(0, current.frames - previous.frames)
     if (current.planned !== previous.planned) changes++
+    planMs[current.planned] = (planMs[current.planned] ?? 0) + duration
     if (current.connected && !current.planned) paused += duration
     if (!current.visible) {
       missing += duration
+      if (current.planned) missingWhilePlannedMs += duration
+      missingRun += duration
+      longestMissingMs = Math.max(longestMissingMs, missingRun)
       if (previous.visible) missingEvents++
-    }
+    } else missingRun = 0
     if (current.visible && previous.visible) {
       frames += count
       bytes += Math.max(0, current.bytes - previous.bytes)
@@ -172,7 +178,8 @@ function summarize(rows: Row[], feed: Feed) {
   }
   return {feed, frames, meanFps: +(frames * 1000 / elapsed).toFixed(2), p05Fps: +percentile(rates, .05).toFixed(2),
     Mbps: +(bytes * 8 / elapsed / 1000).toFixed(2), heights, changes, pausedMs: paused, missingMs: missing,
-    missingEvents, stalledMs: stalled, stallEvents, longestStallMs: longest, renderGaps: gaps,
+    missingEvents, missingWhilePlannedMs, longestMissingMs, planMs, stalledMs: stalled, stallEvents,
+    longestStallMs: longest, renderGaps: gaps,
     longestRenderGapMs: Math.max(...values.map(v => v.longest)), rendered, dropped, lost, freezeMs,
     freezeCount: values.at(-1)!.freezes - values[0].freezes,
     interruptions: values.at(-1)!.interruptions - values[0].interruptions,
@@ -247,6 +254,15 @@ export async function measureCall(sender: Page, viewer: Page, seconds: number, i
     expect(result.frames, feed).toBeGreaterThan(0)
     expect(result.longestStallMs, feed).toBeLessThan(10000)
     expect(result.missingMs, feed).toBeLessThan(10000)
+    if (process.env.GITHUB_REF_NAME === 'call-macos-soak') {
+      expect(result.missingMs, feed).toBe(0)
+      expect(result.pausedMs, feed).toBe(0)
+      if (feed === 'share') {
+        // Compare with the previous two-hour macOS run on the same workload.
+        expect(result.freezeMs, 'total freeze time').toBeLessThan(274344)
+        expect(result.renderGaps, 'presentation gaps of at least 500 ms').toBeLessThan(136)
+      }
+    }
   }
   expect(audio.senderAudio).toBeGreaterThan(0)
   expect(audio.viewerAudio).toBeGreaterThan(0)
