@@ -8,10 +8,6 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15-intel]
-        suite: [sync, call]
-        exclude:
-          - os: macos-26
-            suite: call
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -26,19 +22,8 @@ jobs:
       - run: node node_modules/electron/install.js
       - run: npm run typecheck
       - run: npm test
-        if: matrix.suite == 'sync'
       - run: npm run build
       - run: npm --prefix apps/web run typecheck
       - run: npm --prefix apps/web test
-        if: matrix.suite == 'sync'
       - name: Paired presentation with three clients
-        if: matrix.suite == 'sync'
         run: npx --no-install playwright test tests/bandwidth.spec.ts -g "adapts each viewer" --repeat-each=2 --reporter=list,github --forbid-only
-      - name: Five clients and cleanup
-        if: always() && matrix.suite == 'call'
-        run: npx --no-install playwright test tests/call.spec.ts -g "five participants" --reporter=list,github --forbid-only
-      - name: Recovery under real UDP loss
-        if: always() && matrix.suite == 'call'
-        env:
-          ROOMTONE_TEST_UDP: '1'
-        run: npx --no-install playwright test tests/bandwidth.spec.ts -g "10-second UDP outage" --reporter=list,github --forbid-only

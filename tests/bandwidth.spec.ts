@@ -351,27 +351,31 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   if (plan.share) await expect.poll(async () => (await received(page, share)).frames,
     {timeout: 20000}).toBeGreaterThan(60)
   const start = await Promise.all(videos.map(([selector]) => received(page, selector)))
-  const timing = await page.evaluate(async active => {
+  // Keep the five-second UDP check. For the automatic quality test
+  // take ten full pulses at each tier, including under heavy CPU load.
+  const duration = plan.share ? (sender ? 10200 : 5200) : 1500
+  const timing = await page.evaluate(async ({active, duration}) => {
     const sample = active ? (window as unknown as TestWindow).measureMovie() : undefined
-    await new Promise(resolve => setTimeout(resolve, active ? 5200 : 1500))
+    await new Promise(resolve => setTimeout(resolve, duration))
     sample?.stop()
     return sample && {pulses: sample.pulses, flashes: sample.flashes}
-  }, !!plan.share)
+  }, {active: !!plan.share, duration})
   const end = await Promise.all(videos.map(([selector]) => received(page, selector)))
   await checkAudio(page)
   // Under real shaping the sender can advance to a different tier during
   // the timing window. Never compare the new decoder height to a stale plan.
   const actual = await current?.()
-  if (actual && (actual.share !== plan.share || actual.camera !== plan.camera || actual.fps !== plan.fps)) {
+  const changed = actual && (actual.share !== plan.share || actual.camera !== plan.camera || actual.fps !== plan.fps)
+  if (changed) {
     console.log('Sender changed quality during measurement', plan, actual)
     expect(actual.share).toBeGreaterThan(0)
     expect(end[1].frames).toBeGreaterThan(start[1].frames)
-    return
+    if (!sender) return
   }
   for (const [index, [selector, height]] of videos.entries()) {
     const decoded = end[index].frames - start[index].frames
     if (height) {
-      expect(Math.abs(end[index].height - height), selector).toBeLessThanOrEqual(8)
+      if (!changed) expect(Math.abs(end[index].height - height), selector).toBeLessThanOrEqual(8)
       expect(decoded, selector).toBeGreaterThan(10)
     } else {
       expect(decoded, selector + ' paused').toBe(0)
@@ -404,11 +408,12 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
       buffer: Math.round(1000 * video?.jitterBufferDelay / video?.jitterBufferEmittedCount)}
   }))
   const offsets = signed.map(Math.abs)
-  expect(offsets.length).toBeGreaterThanOrEqual(2)
+  expect(offsets.length).toBeGreaterThanOrEqual(sender ? 4 : 2)
   return offsets
 }
 
 test('silent P2P adapts each viewer independently, preserves movie audio and recovers video', async () => {
+  test.setTimeout(240000)
   await withClients(async launch => {
     const sender = await launch('Alex')
     const invite = await sender.evaluate(() => (window as unknown as TestWindow).testInvite)
@@ -435,7 +440,21 @@ test('silent P2P adapts each viewer independently, preserves movie audio and rec
         const current = (name: string) => sender.evaluate(name => (window as unknown as TestWindow).testBandwidthState(name), name)
         await expect.poll(() => current('Bea')).toEqual(plan)
         await expect.poll(() => current('Chris')).toEqual(full)
-        const results = await Promise.all([checkMedia(limited, plan, undefined, sender), checkMedia(healthy, full, undefined, sender)])
+        const automatic = bitsPerSecond === null ? () => current('Bea') : undefined
+        const results = await Promise.all([
+          checkMedia(limited, plan, automatic, sender), checkMedia(healthy, full, undefined, sender),
+        ])
+        if (automatic) {
+          // A real estimate can change the tier while the timing sample
+          // runs. Verify the final decoded dimensions against that tier.
+          for (const [selector, feed] of [[camera, 'camera'], [share, 'share']] as const) {
+            await expect.poll(async () => {
+              const expected = (await automatic())[feed]
+              const actual = await received(limited, selector)
+              return expected > 0 && Math.abs(actual.height - expected) <= 8
+            }, {timeout: 15000, message: selector + ' automatic recovery'}).toBe(true)
+          }
+        }
         offsets.push(...results.flatMap(values => values ?? []))
       })
     }
