@@ -587,8 +587,12 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
     }))
     throw error
   })
-  await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
-  await expect.poll(async () => (await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
+  // The new native Space can move the fullscreen tile relative to the old one.
+  await expect.poll(async () => {
+    const current = (await share.boundingBox())!
+    const restored = (await pip.boundingBox())!
+    return {left: Math.round(restored.x - current.x), top: Math.round(restored.y - current.y)}
+  }).toEqual({left: 16, top: 16})
 
   await button(host, 'Stop sharing').click()
   await expect(stage).toHaveAttribute('data-layout', 'grid')

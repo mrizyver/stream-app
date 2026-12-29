@@ -378,12 +378,13 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   const signed = timing.pulses.map(pulse => timing.flashes.map(flash => flash - pulse)
     .sort((a, b) => Math.abs(a) - Math.abs(b))[0]).filter(offset => Math.abs(offset) < 500)
   console.log('Video minus audio (ms)', signed.map(Math.round), await page.evaluate(async () => {
-    const peer = (window as unknown as TestWindow).peers.at(-1)!
-    const reports = [...(await peer.getStats()).values()]
     const state = window as unknown as TestWindow
     const tile = document.querySelector<HTMLVideoElement>('figure[data-kind=share] video')
     const track = (tile?.srcObject as MediaStream | null)?.getVideoTracks()[0]
+    const peer = state.peers.find(pc => pc.getReceivers().some(receiver => receiver.track === track))
     const group = track && state.trackStreams.get(track.id)
+    if (!peer || !group) return {missing: 'presentation receiver'}
+    const reports = [...(await peer.getStats()).values()]
     const paired = reports.filter(row => row.type === 'inbound-rtp' && group && state.trackStreams.get(row.trackIdentifier) === group)
     const video = paired.find(row => row.kind === 'video')
     const audio = paired.find(row => row.kind === 'audio')

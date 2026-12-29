@@ -207,6 +207,25 @@ it('responds to sustained slow encoding when Chrome reports no CPU limit', async
   } finally { peer.close() }
 })
 
+it('detects an overloaded encoder even when slow input leaves no frames to drop', async () => {
+  const {peer, source, encoder} = recoveryPeer()
+  try {
+    await peer.publish({source: {id: 'share', kind: 'share', label: 'Film'}, muted: false,
+      track: {kind: 'video', enabled: true, getSettings: () => ({height: 1080})} as MediaStreamTrack})
+    encoder.mid = '3'
+    await vi.advanceTimersByTimeAsync(2000)
+    for (let i = 0; i < 2; i++) {
+      source.frames += 26
+      encoder.framesEncoded += 26
+      encoder.framesSent += 26
+      encoder.totalEncodeTime += 1.2
+      encoder.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(peer.plan).toEqual({camera: 0, share: 720, fps: 15})
+  } finally { peer.close() }
+})
+
 it('reduces camera work before reducing a presentation under sustained encoder pressure', async () => {
   const {peer, source, encoder, sender, screen} = recoveryPeer()
   try {

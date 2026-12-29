@@ -674,18 +674,24 @@ export class Peer {
       // for transmission. Reduce the workload before receiver playback stalls.
       this.screenLoad = screenLoad(this.screenLoad, fraction, queueMs)
     }
-    if (expected < 10 || sent >= expected * .7) return
+    if (expected < 10) return
+    const mean = Math.round(1000 * (sample.time - previous.time) / Math.max(1, encoded))
+    // On a busy renderer the capture clock itself slows. An encoder can
+    // process every supplied frame and still exceed the requested budget.
+    // Require motion and actual encoding pressure before reducing quality.
+    const overloaded = encoded > 0 && mean * fps >= 800 &&
+      (encoded < expected * .7 || (screen && sent < elapsed * fps * .7)) &&
+      report.qualityLimitationReason !== 'bandwidth'
+    if (sent >= expected * .7 && !overloaded) return
     const codec = stats.get(report.codecId ?? '')?.mimeType
     const name = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'].includes(codec) ? codec : 'unknown'
-    const mean = Math.round(1000 * (sample.time - previous.time) / Math.max(1, encoded))
     this.event('encoder ' + report.mid, 'video sender ' + name + ' captured=' + captured +
       ' encoded=' + encoded + ' sent=' + sent + ' elapsedMs=' + Math.round(elapsed * 1000) +
       ' encodeMs=' + mean + this.link)
     // Chromium can report "none" during severe frame loss. Treat slow
     // encoding as CPU pressure only when input is moving and the encoder
     // itself misses its frame budget, excluding pacing and network delays.
-    return encoded < expected * .7 && mean * fps >= 800 &&
-      report.qualityLimitationReason !== 'bandwidth'
+    return overloaded
   }
 
   private async sample() {

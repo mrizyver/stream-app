@@ -178,6 +178,7 @@
 .stage figcaption svg { flex-shrink: 0 }
 .stage figure > button {
   position: absolute;
+  z-index: 1;
   bottom: 12px;
   right: 12px;
   width: 36px;

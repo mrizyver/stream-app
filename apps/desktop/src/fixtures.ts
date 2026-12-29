@@ -1,4 +1,3 @@
-import {createPCM} from './pcm'
 import type {Call} from './session'
 
 const frequencies = [440, 660, 880, 1100]
@@ -74,7 +73,6 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
   const pair = crypto.randomUUID()
   const labels = returnOnly ? ['Call return'] : (window as Window & {movieOnly?: boolean}).movieOnly
     ? ['Movie audio'] : ['Mic A', 'Mic B', 'Movie audio']
-  const inputs = await Promise.all(labels.map(() => createPCM(context)))
   const canvas = document.createElement('canvas')
   const options = window as Window & {fullResolutionMovie?: boolean; movieMotion?: boolean}
   canvas.width = options.fullResolutionMovie ? 1920 : 640
@@ -95,32 +93,37 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
   const video = canvas.captureStream(30).getVideoTracks()[0]
   // Use the same encoder hint as a desktop screen capture.
   video.contentHint = 'motion'
+  // Run the fixture on the audio thread so renderer stalls cannot erase a
+  // pulse or shift the film clock. Use one sample-aligned loop per source.
   const start = context.currentTime
+  const inputs = labels.map((label, index) => {
+    const movie = label === 'Movie audio'
+    const hz = frequencies[returnOnly ? 3 : movie ? 2 : index]
+    const buffer = context.createBuffer(2, 48000, 48000)
+    const samples = buffer.getChannelData(0)
+    for (let i = 0; i < samples.length; i++) {
+      const amplitude = movie && i < 4800 ? 0.55 : 0.16
+      samples[i] = Math.sin(2 * Math.PI * hz * i / 48000) * amplitude
+    }
+    buffer.copyToChannel(samples, 1)
+    const node = context.createBufferSource()
+    const destination = context.createMediaStreamDestination()
+    node.buffer = buffer
+    node.loop = true
+    node.connect(destination)
+    node.start(start)
+    const track = destination.stream.getAudioTracks()[0]
+    return {track, stop() {
+      node.stop()
+      node.disconnect()
+      track.stop()
+    }}
+  })
   const timestamps: number[] = []
   if (!returnOnly) Object.assign(window, {movieTimestamps: timestamps})
-  let frame = 0
   let lastVideo = -1
   const timer = setInterval(() => {
-    const target = Math.round((context.currentTime - start) * 48000) + 2400
-    if (frame < target - 4800) frame = target - 4800
-    const count = target - frame
-    if (count <= 0) return
-    inputs.forEach((input, index) => {
-      if (input.track.readyState === 'ended') return
-      const samples = new Float32Array(count * 2)
-      const movie = labels[index] === 'Movie audio'
-      const hz = frequencies[returnOnly ? 3 : movie ? 2 : index]
-      for (let n = 0; n < count; n++) {
-        const sample = frame + n
-        const pulse = movie && sample % 48000 < 4800
-        const value = Math.sin(2 * Math.PI * hz * sample / 48000) * (pulse ? 0.55 : 0.16)
-        samples[n * 2] = samples[n * 2 + 1] = value
-      }
-      input.push(samples.buffer)
-    })
-    frame += count
-    // The worklet is fed 50 ms ahead. Draw the frame at the current clock position.
-    const number = Math.floor((frame - 2400) / 1600)
+    const number = Math.floor((context.currentTime - start) * 30)
     if (number === lastVideo) return
     if (Math.floor(number / 30) !== Math.floor(lastVideo / 30)) timestamps.push(Date.now())
     lastVideo = number
