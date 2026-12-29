@@ -8,6 +8,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-26, macos-15-intel]
+        suite: [pip, sync, motion, call]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -22,29 +23,32 @@ jobs:
       - run: node node_modules/electron/install.js
       - run: npm run typecheck
       - run: npm test
+        if: matrix.suite == 'sync'
       - run: npm run build
       - run: npm --prefix apps/web run typecheck
       - run: npm --prefix apps/web test
-      - name: Native fullscreen re-entry and PiP
+        if: matrix.suite == 'sync'
+      - name: Fullscreen speaker controls
+        if: matrix.suite == 'pip'
         run: npx --no-install playwright test tests/layout.spec.ts -g "layouts focus" --repeat-each=3 --reporter=list,github --forbid-only
       - name: Paired presentation with three clients
-        if: always()
+        if: matrix.suite == 'sync'
         run: npx --no-install playwright test tests/bandwidth.spec.ts -g "adapts each viewer" --repeat-each=2 --reporter=list,github --forbid-only
       - name: Five clients and cleanup
-        if: always()
+        if: matrix.suite == 'call'
         run: npx --no-install playwright test tests/call.spec.ts -g "five participants" --reporter=list,github --forbid-only
       - name: Recovery under real UDP loss
-        if: always()
+        if: matrix.suite == 'call'
         env:
           ROOMTONE_TEST_UDP: '1'
         run: npx --no-install playwright test tests/bandwidth.spec.ts -g "10-second UDP outage" --reporter=list,github --forbid-only
       - name: Measure 1080p moving presentation and both cameras
-        if: always()
+        if: matrix.suite == 'motion'
         env:
           ROOMTONE_PERFORMANCE_SECONDS: '180'
         run: npx --no-install playwright test tests/bandwidth.spec.ts -g "sustained 1080p30" --reporter=list,github --forbid-only
       - name: Keep the timing report
-        if: always()
+        if: always() && matrix.suite == 'motion'
         uses: actions/upload-artifact@v4
         with:
           name: macos-timing-${{ matrix.os }}

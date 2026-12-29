@@ -127,9 +127,16 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     if (number === lastVideo) return
     if (Math.floor(number / 30) !== Math.floor(lastVideo / 30)) timestamps.push(Date.now())
     lastVideo = number
-    draw.fillStyle = number % 30 < 3 ? 'white' : '#162d45'
+    // Keep the marker visible on downscaled frames without forcing a
+    // full-frame scene cut twice each second on the timing-only fixture.
+    const flash = number % 30 < 3
+    draw.fillStyle = flash && (options.movieMotion || !options.fullResolutionMovie) ? 'white' : '#162d45'
     draw.fillRect(0, 0, canvas.width, canvas.height)
-    if (options.movieMotion && number % 30 >= 3) {
+    if (flash && !options.movieMotion && options.fullResolutionMovie) {
+      draw.fillStyle = 'white'
+      draw.fillRect(0, 0, 96, 96)
+    }
+    if (options.movieMotion && !flash) {
       const x = number * 4 % texture.width
       draw.drawImage(texture, x, 0, canvas.width / 2, canvas.height / 2)
       draw.drawImage(texture, x - texture.width, 0, canvas.width / 2, canvas.height / 2)

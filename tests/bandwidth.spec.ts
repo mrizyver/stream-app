@@ -323,7 +323,7 @@ async function checkAudio(page: Page) {
   }), {timeout: 12000}).toBe(true)
 }
 
-async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<VideoPlan>) {
+async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<VideoPlan>, sender?: Page) {
   await checkAudio(page)
   const videos = [[camera, plan.camera], [share, plan.share]] as const
   for (const [selector, height] of videos) {
@@ -377,6 +377,12 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   if (!timing) return
   const signed = timing.pulses.map(pulse => timing.flashes.map(flash => flash - pulse)
     .sort((a, b) => Math.abs(a) - Math.abs(b))[0]).filter(offset => Math.abs(offset) < 500)
+  if (sender) {
+    const sent = await sender.evaluate(() => window.movieTimestamps)
+    const latency = (points: number[]) => points.map(point => Math.round(point -
+      sent.reduce((best, stamp) => Math.abs(stamp - point) < Math.abs(best - point) ? stamp : best, Infinity)))
+    console.log('Film markers (ms)', {video: latency(timing.flashes), audio: latency(timing.pulses)})
+  }
   console.log('Video minus audio (ms)', signed.map(Math.round), await page.evaluate(async () => {
     const state = window as unknown as TestWindow
     const tile = document.querySelector<HTMLVideoElement>('figure[data-kind=share] video')
@@ -391,7 +397,8 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
     const receiver = peer.getTransceivers().find(item => item.mid === video?.mid)?.receiver
     return {height: video?.frameHeight, target: receiver?.jitterBufferTarget,
       rtp: Math.round(video?.estimatedPlayoutTimestamp - audio?.estimatedPlayoutTimestamp),
-      fps: video?.framesPerSecond, buffer: Math.round(1000 * video?.jitterBufferDelay / video?.jitterBufferEmittedCount)}
+      fps: video?.framesPerSecond, audioMs: Math.round(1000 * audio?.jitterBufferDelay / audio?.jitterBufferEmittedCount),
+      buffer: Math.round(1000 * video?.jitterBufferDelay / video?.jitterBufferEmittedCount)}
   }))
   const offsets = signed.map(Math.abs)
   expect(offsets.length).toBeGreaterThanOrEqual(2)
@@ -425,7 +432,7 @@ test('silent P2P adapts each viewer independently, preserves movie audio and rec
         const current = (name: string) => sender.evaluate(name => (window as unknown as TestWindow).testBandwidthState(name), name)
         await expect.poll(() => current('Bea')).toEqual(plan)
         await expect.poll(() => current('Chris')).toEqual(full)
-        const results = await Promise.all([checkMedia(limited, plan), checkMedia(healthy, full)])
+        const results = await Promise.all([checkMedia(limited, plan, undefined, sender), checkMedia(healthy, full, undefined, sender)])
         offsets.push(...results.flatMap(values => values ?? []))
       })
     }

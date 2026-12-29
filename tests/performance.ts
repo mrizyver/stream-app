@@ -217,7 +217,11 @@ export async function measureCall(sender: Page, viewer: Page, seconds: number, i
     return sender.audioBytes > 0 && viewer.audioBytes > 0 &&
       [...sender.inbound, ...viewer.inbound].every(item => item.frames > 0) &&
       viewer.inbound[0].height === 1080 && viewer.inbound[0].width === 1920
-  }, {timeout: 45000, message: 'Both cameras, both audio directions and a decoded 1920×1080 stream'}).toBe(true)
+  }, {timeout: 45000, message: 'Both cameras, both audio directions and a decoded 1920×1080 stream'}).toBe(true).catch(async error => {
+    const {sender, viewer} = await read()
+    console.log('Startup quality', sender.plan, sender.outgoing, viewer.inbound, sender.audioBytes, viewer.audioBytes)
+    throw error
+  })
   const rows: Row[] = []
   const start = performance.now()
   const path = info.outputPath(phase ? phase + '-samples.jsonl' : 'samples.jsonl')

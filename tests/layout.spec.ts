@@ -486,10 +486,24 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
     await button(guest, choice).click()
     await expect(stage).toHaveAttribute('data-layout', layout)
   }
+  // isFullScreen() can change before AppKit finishes resizing the window.
+  // Wait for the corresponding completion events before moving the pointer.
+  if (process.platform === 'darwin') await client.evaluate(({BrowserWindow}) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    const events: string[] = []
+    Object.assign(win, {fullscreenEvents: events})
+    win.on('enter-full-screen', () => events.push('entered'))
+    win.on('leave-full-screen', () => events.push('left'))
+  })
+  const nativeTransitions = async (expected: string[]) => {
+    if (process.platform === 'darwin') await expect.poll(() => client.evaluate(({BrowserWindow}) =>
+      Reflect.get(BrowserWindow.getAllWindows()[0], 'fullscreenEvents')), {timeout: 15000}).toEqual(expected)
+  }
   await share.hover()
   await share.getByRole('button', {name: 'Fullscreen', exact: true}).click()
   await expect(stage).toHaveAttribute('data-layout', 'fullscreen')
   await expect.poll(() => guest.evaluate(() => !!document.fullscreenElement)).toBe(true)
+  await nativeTransitions(['entered'])
   const pip = stage.locator('.speaker-pip')
   await expect(pip.locator('figure[data-kind=person]')).toHaveCount(1)
   await expect(pip).toContainText('Alex')
@@ -570,11 +584,7 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await button(share, 'Exit fullscreen').click()
   await expect(stage).toHaveAttribute('data-layout', 'sidebar')
   await expect.poll(() => guest.evaluate(() => document.fullscreenElement === null)).toBe(true)
-  if (process.platform === 'darwin') {
-    // Chromium exits HTML fullscreen before the native Space transition ends.
-    await expect.poll(() => client.evaluate(({BrowserWindow}) =>
-      BrowserWindow.getAllWindows()[0].isFullScreen()), {timeout: 15000}).toBe(false)
-  }
+  await nativeTransitions(['entered', 'left'])
   await share.hover()
   await button(share, 'Fullscreen').click()
   await expect(pip).toBeVisible({timeout: 15000}).catch(async error => {
@@ -587,12 +597,18 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
     }))
     throw error
   })
-  // The new native Space can move the fullscreen tile relative to the old one.
-  await expect.poll(async () => {
-    const current = (await share.boundingBox())!
-    const restored = (await pip.boundingBox())!
+  await nativeTransitions(['entered', 'left', 'entered'])
+  // Read both rectangles in the same frame and measure within the tile.
+  const position = () => pip.evaluate(element => {
+    const current = element.parentElement!.getBoundingClientRect()
+    const restored = element.getBoundingClientRect()
     return {left: Math.round(restored.x - current.x), top: Math.round(restored.y - current.y)}
-  }).toEqual({left: 16, top: 16})
+  })
+  await expect.poll(position).toEqual({left: 16, top: 16}).catch(async error => {
+    console.log('Restored speaker position', await position(), await guest.evaluate(() =>
+      JSON.parse(localStorage.getItem('roomtone.preferences.v1') ?? '{}').speakerPip))
+    throw error
+  })
 
   await button(host, 'Stop sharing').click()
   await expect(stage).toHaveAttribute('data-layout', 'grid')
