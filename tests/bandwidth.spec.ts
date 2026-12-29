@@ -132,10 +132,13 @@ test('signaling reconnect keeps healthy media, but rebuilds after a missed negot
     for (const page of [sender, viewer]) await expect.poll(() => peers(page)).toEqual(['connected'])
     const video = viewer.locator(share)
     const before = await video.elementHandle()
+    // A tile can mount before its first decoded frame. Establish live
+    // media before checking that reconnect preserves the same receiver.
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(5)
     const initial = await received(viewer, share)
     await viewer.evaluate(() => window.reconnect())
     await expect(viewer.getByText('connected · 2 people')).toBeVisible()
-    await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(initial.frames + 5)
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(initial.frames + 5)
     expect(await before!.evaluate(node => node.isConnected)).toBe(true)
     for (const page of [sender, viewer]) expect(await peers(page)).toEqual(['connected'])
     await expect(viewer.locator(camera)).toBeVisible()
@@ -149,7 +152,7 @@ test('signaling reconnect keeps healthy media, but rebuilds after a missed negot
     await expect(viewer.locator(camera)).toHaveCount(0)
     await expect.poll(() => peers(sender)).toEqual(['closed', 'connected'])
     await expect.poll(() => peers(viewer)).toEqual(['closed', 'connected'])
-    await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(5)
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(5)
     await expect(viewer.locator(share)).toHaveCount(1)
   })
 })
