@@ -430,18 +430,17 @@ export class Peer {
     this.senders.delete(entry)
     this.restartedEncoders.delete(sender)
     if (sender === this.devices.camera || sender === this.devices.mic) {
-      void this.queue(async () => {
+      return this.queue(async () => {
         await sender.replaceTrack(null)
         await this.applyPlan()
       })
-      return
     }
     this.connection.removeTrack(sender)
     const group = this.group(entry)
     const stream = this.streams.get(group)
     stream?.removeTrack(entry.track)
     if (!stream?.getTracks().length) this.streams.delete(group)
-    void this.refresh()
+    return this.refresh()
   }
 
   refresh() {

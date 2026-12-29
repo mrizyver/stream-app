@@ -339,9 +339,12 @@ export class WebCall {
     if (!entry) return
     this.outgoing.delete(id)
     entry.track.onended = null
-    if (entry.audio) entry.audio.close()
-    else entry.track.stop()
-    for (const peer of this.mesh?.peers.values() ?? []) peer.remove(entry)
+    const stop = () => {
+      if (entry.audio) entry.audio.close()
+      else entry.track.stop()
+    }
+    if (this.mesh && !this.closed) this.mesh.removePublication(entry, stop)
+    else stop()
     if (entry.source.kind === 'share') {
       for (const other of this.outgoing.values()) {
         if (other.source.pair === id) this.remove(other.source.id)

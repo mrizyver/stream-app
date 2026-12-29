@@ -1,5 +1,6 @@
 import {afterEach, expect, it, vi} from 'vitest'
 import {Peer, type Publication} from './peer'
+import {Mesh} from './mesh'
 import {defaultVideoSettings} from './quality'
 import {encodeSource} from './contracts'
 
@@ -52,6 +53,33 @@ function recoveryPeer() {
   peer.signal({sources: [{mid: '1', name: encodeSource({kind: 'camera', id: 'camera', label: 'Camera'}), muted: false}]})
   return {peer, change, restart, rebuild, fail, report, log, source, encoder, sender, screen}
 }
+
+it.each(['detached', 'timeout', 'closed'])('releases a shared camera once after %s', async mode => {
+  vi.useFakeTimers()
+  const mesh = new Mesh({identity: 'self', token: 'test', url: 'ws://localhost'},
+    () => [], () => defaultVideoSettings, vi.fn(), vi.fn(), vi.fn())
+  const stop = vi.fn()
+  const track = {kind: 'video', enabled: true, readyState: 'live'} as MediaStreamTrack
+  const camera = {source: {id: 'camera', kind: 'camera', label: 'Camera'}, track, muted: false} as const
+  let detach!: () => void
+  const pending = new Promise<void>(resolve => { detach = resolve })
+  const remove = vi.fn(() => pending)
+  for (const id of ['one', 'two']) mesh.peers.set(id, {remove, close: vi.fn()} as unknown as Peer)
+  try {
+    mesh.removePublication(camera, stop)
+    expect(track.enabled).toBe(false)
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(stop).not.toHaveBeenCalled()
+    if (mode === 'closed') mesh.close()
+    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(250)
+    if (mode === 'detached') detach()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stop).toHaveBeenCalledOnce()
+    detach()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(stop).toHaveBeenCalledOnce()
+  } finally { mesh.close() }
+})
 
 it('releases excess paired delay when video no longer leads audio', async () => {
   const {peer} = recoveryPeer()

@@ -19,6 +19,7 @@ export class Mesh {
   private retry?: ReturnType<typeof setTimeout>
   private timeout?: ReturnType<typeof setTimeout>
   private deadline = 0
+  private readonly stoppingCameras = new Set<() => void>()
   private readonly suspended = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly resumable = new Set<string>()
   private readonly dirty = new Set<string>()
@@ -269,6 +270,27 @@ export class Mesh {
     this.disconnect()
   }
 
+  removePublication(entry: Publication, stop: () => void) {
+    // When several encoders use the same camera, stopping the capture while
+    // they are still attached can block the renderer. Disable output now and
+    // allow the senders to detach before releasing the device.
+    if (entry.source.kind !== 'camera' || this.peers.size < 2 || entry.track.readyState !== 'live') {
+      stop()
+      for (const peer of this.peers.values()) void peer.remove(entry)
+      return
+    }
+    entry.track.enabled = false
+    const release = () => {
+      if (!this.stoppingCameras.delete(release)) return
+      clearTimeout(deadline)
+      stop()
+    }
+    this.stoppingCameras.add(release)
+    // A stalled negotiation must never keep the device open.
+    const deadline = setTimeout(release, 250)
+    void Promise.all([...this.peers.values()].map(peer => peer.remove(entry))).then(release, release)
+  }
+
   reconnect() {
     const ready = new Promise<void>((resolve, reject) => { this.ready = {resolve, reject} })
     this.socket?.close()
@@ -277,6 +299,7 @@ export class Mesh {
 
   close() {
     this.closed = true
+    for (const release of this.stoppingCameras) release()
     clearInterval(this.heartbeat)
     clearTimeout(this.timeout)
     clearTimeout(this.retry)
