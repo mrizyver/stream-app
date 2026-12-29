@@ -113,7 +113,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
   if (display && !monitor) args.push('--start-fullscreen')
-  if (display && surface && !monitor) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
+  if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
   if (surface && process.platform === 'win32') {
     // Muting Chrome also mutes its captured tab. Only a verified virtual
     // output on a disposable runner may render this synthetic signal.
@@ -227,7 +227,16 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           win.hide()
         })
         if (side) {
-          await side.bringToFront()
+          // Reassert both positions after the system dialog has been dismissed.
+          // Chrome can restore the previous window bounds when raised.
+          for (const [index, panel] of [side, source].entries()) {
+            const session = await panel.context().newCDPSession(panel)
+            const {windowId} = await session.send('Browser.getWindowForTarget')
+            const {width, height} = await panel.evaluate(() => ({width: screen.width, height: screen.height}))
+            const half = Math.floor(width / 2)
+            await session.send('Browser.setWindowBounds', {windowId, bounds: {top: 0, left: index ? 0 : half, width: half, height}})
+            await panel.bringToFront()
+          }
         } else {
           const session = await source.context().newCDPSession(source)
           const {windowId} = await session.send('Browser.getWindowForTarget')
@@ -376,17 +385,21 @@ async function receive(page: Page, client?: ElectronApplication) {
     await button(page, 'Test return').click()
     const leakage = await page.evaluate(async () => {
       let peak = 0
+      let missed = 0
       for (let n = 0; n < 80; n++) {
         const stream = window.probe(true).find(row => row.label === 'Stream sound')
-        if (!stream || stream.tones[2] < 0.003) throw Error('Lost the system audio reference')
+        if (!stream) throw Error('Lost the system audio track')
+        // Measure leakage on every sample, even during a missing reference.
         peak = Math.max(peak, stream.tones[3])
+        if (stream.tones[2] < 0.003) missed++
         await new Promise(resolve => setTimeout(resolve, 100))
       }
-      return peak
+      return {peak, missed}
     })
     console.log('1100 Hz return in the received system track', leakage)
-    await report('1100 Hz return in the received system track ' + leakage)
-    expect(leakage).toBeLessThan(0.001)
+    await report('1100 Hz return in the received system track ' + JSON.stringify(leakage))
+    expect(leakage.peak).toBeLessThan(0.001)
+    expect(leakage.missed, 'Missing 100 ms reference samples').toBe(0)
     await expect.poll(() => page.evaluate(() => window.probe().some(row =>
       row.label !== 'Stream sound' && row.rms < 0.0001)), {timeout: 18000}).toBe(true)
     await expect.poll(() => page.evaluate(() => window.probe().some(row =>

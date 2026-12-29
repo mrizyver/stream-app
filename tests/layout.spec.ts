@@ -5,6 +5,11 @@ import {join} from 'node:path'
 import {startTabAudio} from '../apps/desktop/main/tab-audio'
 import pkg from '../package.json' with {type: 'json'}
 
+// Hosted macOS uses different native select metrics, scrollbars and glyph
+// rasterization. Compare both environments strictly against their own images.
+const nativeSnapshot = (name: string) =>
+  name + (process.env.GITHUB_ACTIONS === 'true' ? '-hosted' : '') + '.png'
+
 const button = (page: Page | Locator, name: string) => page.getByRole('button', {name, exact: true})
 type OpenClient = (name: string, invite?: string, preview?: boolean) => Promise<{client: ElectronApplication; page: Page}>
 
@@ -62,7 +67,7 @@ test('permission walkthrough is optional, sequential and available again in sett
   await expect(dialog).toHaveAccessibleName('Microphone')
   await page.mouse.move(0, 0)
   if (process.platform === 'darwin') {
-    await expect(dialog).toHaveScreenshot('permissions.png', {scale: 'css', animations: 'disabled'})
+    await expect(dialog).toHaveScreenshot(nativeSnapshot('permissions'), {scale: 'css', animations: 'disabled'})
   }
   await expect(dialog).not.toContainText('All permissions are optional')
   await expect(button(dialog, 'Open settings')).toHaveCount(1)
@@ -120,7 +125,7 @@ test('golden: desktop preview at minimum window size', {tag: '@golden'}, async (
   test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
   const {page} = await openClient('Alex', undefined, true)
   await page.setViewportSize({width: 850, height: 580})
-  await expect(page).toHaveScreenshot('desktop-preview.png', {scale: 'css', animations: 'disabled'})
+  await expect(page).toHaveScreenshot(nativeSnapshot('desktop-preview'), {scale: 'css', animations: 'disabled'})
   await expect(page.locator('.preview-version')).toHaveText('v' + pkg.version)
 })
 
@@ -150,7 +155,7 @@ test('golden: camera orientation and Windows tab audio guide', {tag: '@golden'},
     }
   })
   await page.mouse.move(0, 0)
-  await expect(page).toHaveScreenshot('camera-orientation.png', {scale: 'css', animations: 'disabled'})
+  await expect(page).toHaveScreenshot(nativeSnapshot('camera-orientation'), {scale: 'css', animations: 'disabled'})
 
   // Open the real companion page in a muted window without prompting for capture.
   let stop: () => void
@@ -191,7 +196,7 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await button(host, 'Revoke playback control for Eli').click()
   await expect(button(host, 'Allow playback control for Eli')).toBeVisible()
   await host.mouse.move(0, 0)
-  await expect(access).toHaveScreenshot('playback-access.png', {scale: 'css', animations: 'disabled'})
+  await expect(access).toHaveScreenshot(nativeSnapshot('playback-access'), {scale: 'css', animations: 'disabled'})
   await page.locator('figure[aria-label=Alex]').hover()
   await button(page, 'Audio for Alex').click()
   await page.locator('[data-source="Mic B"]').getByRole('button', {name: 'Mute', exact: true}).click()
@@ -337,7 +342,7 @@ test('golden: microphone gain beside the microphone selector', {tag: '@golden'},
   await expect(button(page, 'Audio for Alex')).toHaveCount(0)
   const gain = page.getByRole('slider', {name: 'Microphone level'})
   await expect(gain).toHaveValue('100')
-  await expect(page.locator('#audio-devices')).toHaveScreenshot('microphone-gain.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('#audio-devices')).toHaveScreenshot(nativeSnapshot('microphone-gain'), {scale: 'css', animations: 'disabled'})
   await gain.fill('45')
   await expect(page.locator('#audio-devices')).toContainText('45%')
   await page.keyboard.press('Escape')
@@ -362,7 +367,7 @@ test('golden: active microphone, stream and diagnostics', {tag: '@golden'}, asyn
   `})
   await page.mouse.move(0, 0)
   await expect(page.locator('.audio-activity')).toHaveCount(2)
-  await expect(page.locator('#call-panel')).toHaveScreenshot('diagnostics.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('#call-panel')).toHaveScreenshot(nativeSnapshot('diagnostics'), {scale: 'css', animations: 'disabled'})
   await expect(page.locator('.call-bar')).toHaveScreenshot('audio-activity.png', {scale: 'css', animations: 'disabled'})
   await button(page, 'Leave').click()
   const confirmation = page.getByRole('dialog', {name: 'Leave call?'})

@@ -66,11 +66,19 @@ jobs:
           args=()
           if [[ "$RUNNER_OS" == Linux ]]; then args=(--with-deps); fi
           npx --no-install playwright install "${args[@]}" webkit firefox
+      - name: Provide a silent output clock for Linux browser engines
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=roomtone_test rate=48000
+          pactl set-default-sink roomtone_test
       - name: Browser and mixed-client calls
         if: always() && !cancelled()
         env:
           ROOMTONE_WEB_DESKTOP: '1'
           ROOMTONE_WEB_UDP: '1'
+          PULSE_SINK: roomtone_test
         shell: bash
         run: |
           prefix=()

@@ -16,10 +16,12 @@ export function measureMovie(call: Call) {
   let lit = false
   let loud = false
   let frame = 0
-  const inspect = () => {
+  const inspect: VideoFrameRequestCallback = (_, metadata) => {
     pixels.drawImage(video, 0, 0, 1, 1, 0, 0, 1, 1)
     const white = pixels.getImageData(0, 0, 1, 1).data[0] > 180
-    if (white && !lit) flashes.push(Date.now())
+    // Use the compositor timestamp, even if a busy renderer delivers the
+    // callback late. Keep the same epoch as the sender's movie timestamps.
+    if (white && !lit) flashes.push(performance.timeOrigin + metadata.presentationTime)
     lit = white
     frame = video.requestVideoFrameCallback(inspect)
   }
@@ -27,7 +29,10 @@ export function measureMovie(call: Call) {
   const timer = setInterval(() => {
     meter.getFloatTimeDomainData(audio)
     const peak = audio.findIndex(value => Math.abs(value) > 0.3)
-    if (peak >= 0 && !loud) pulses.push(Date.now() - (audio.length - peak) / 48)
+    if (peak >= 0 && !loud) {
+      const elapsed = (audio.length - peak) * 1000 / meter.context.sampleRate
+      pulses.push(performance.timeOrigin + performance.now() - elapsed)
+    }
     loud = peak >= 0
   }, 8)
   const stop = () => {

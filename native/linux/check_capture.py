@@ -80,13 +80,13 @@ def check(path, expected, optional=()):
             raise RuntimeError("Unselected audio exceeds the -60 dB threshold")
 
 
-def active_taps():
+def active_taps(running=True):
     # PipeWire's short port names vary across releases. Inspect the active
     # graph by node identity instead of matching the output of pw-link.
     graph = json.loads(subprocess.check_output(["pw-dump"]))
     nodes = [entry["info"] for entry in graph if entry["type"] == "PipeWire:Interface:Node"]
     return sum(node["props"].get("node.name") == "desktop-call-capture" and
-               node["state"] == "running" for node in nodes)
+               (not running or node["state"] == "running") for node in nodes)
 
 
 def run():
@@ -139,7 +139,7 @@ def run():
                 player.wait(timeout=3)
             if capture.returncode:
                 raise RuntimeError("Capture failed to exit cleanly")
-            wait_for(lambda: b"desktop-call-capture" not in subprocess.check_output(["pw-link", "-l"]))
+            wait_for(lambda: active_taps(running=False) == 0)
             if target == serial:
                 player = play(stack, folder, 440, "Player")
                 wait_for(find_player)

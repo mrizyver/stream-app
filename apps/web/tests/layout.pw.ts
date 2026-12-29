@@ -2,6 +2,11 @@ import type {Page} from '@playwright/test'
 import pkg from '../package.json' with {type: 'json'}
 import {button, captureState, copyInvitation, expect, join, readings, test, type TestWindow} from './fixtures'
 
+// Hosted macOS uses different native select metrics, scrollbars and glyph
+// rasterization. Compare both environments strictly against their own images.
+const nativeSnapshot = (name: string) =>
+  name + (process.env.GITHUB_ACTIONS === 'true' ? '-hosted' : '') + '.png'
+
 async function freeze(page: Page) {
   // Stabilize only live media and meters. Leave the actual control layout and
   // focus targets intact, including dialogs and open popovers.
@@ -38,7 +43,7 @@ test('golden: lobby, viewer warning, presentation, mixer and fullscreen', {tag: 
   })
   await viewer.goto('/')
   await expect(button(viewer, 'Create a room')).toBeVisible()
-  await expect(viewer).toHaveScreenshot('lobby.png', {animations: 'disabled', scale: 'css'})
+  await expect(viewer).toHaveScreenshot(nativeSnapshot('lobby'), {animations: 'disabled', scale: 'css'})
   await expect(viewer.locator('.preview-version')).toHaveText('v' + pkg.version)
   await join(host, 'Alex')
   await join(viewer, 'Bea', await copyInvitation(host))

@@ -221,7 +221,11 @@ export const test = base.extend<{client: (engine?: 'chrome' | 'webkit' | 'firefo
     try {
       await use(async (engine = 'chrome') => {
         if (engine === 'webkit') viewer ??= await webkit.launch({channel: undefined, args: []})
-        if (engine === 'firefox') viewer ??= await firefox.launch({channel: undefined, args: [], firefoxUserPrefs: {'media.volume_scale': '0.0'}})
+        if (engine === 'firefox') viewer ??= await firefox.launch({channel: undefined, args: [], firefoxUserPrefs: {
+          'media.volume_scale': '0.0',
+          'media.cubeb.force_sample_rate': 48000,
+          'media.autoplay.default': 0,
+        }})
         const context = await (viewer && engine !== 'chrome' ? viewer : browser).newContext({
           baseURL: webOrigin,
           viewport: {width: 1280, height: 800},
@@ -230,7 +234,8 @@ export const test = base.extend<{client: (engine?: 'chrome' | 'webkit' | 'firefo
         contexts.push(context)
         await context.addInitScript(installSyntheticMedia)
         const page = await context.newPage()
-        page.on('pageerror', error => console.error(engine, 'page error', error.name))
+        page.on('pageerror', error => console.error(engine, 'page error', error.name,
+          error.message.replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]').slice(0, 120)))
         return page
       })
     } finally {

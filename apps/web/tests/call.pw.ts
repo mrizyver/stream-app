@@ -181,8 +181,9 @@ for (const engine of ['webkit', 'firefox'] as const) {
       .catch(async error => {
         console.log(engine, 'audio state', await host.evaluate(() => {
           const app = (window as unknown as TestWindow).roomtoneTest
-          const row = app.probe().find(item => item.kind === 'share')
-          return {context: row?.meter.context.state, volume: row?.volume, muted: row?.muted,
+          const row = app.probe().find(item => item.kind === 'system')
+          return {context: row?.meter.context.state, rate: row?.meter.context.sampleRate,
+            clock: row?.meter.context.currentTime, volume: row?.volume, muted: row?.muted,
             tracks: app.probe().map(item => item.kind)}
         }))
         throw error

@@ -286,6 +286,7 @@ static void mix(void *data, uint64_t expirations) {
     (void)expirations;
     float out[MAX_FRAMES * 2] = {0};
     size_t count = 0;
+    bool streaming = false;
     for (int i = 0; i < MAX_SOURCES; i++) {
         struct source *source = &sources[i];
         if (!source->stream) continue;
@@ -294,12 +295,16 @@ static void mix(void *data, uint64_t expirations) {
             stop_source(source);
             continue;
         }
+        if (pw_stream_get_state(source->stream, NULL) == PW_STREAM_STATE_STREAMING)
+            streaming = true;
         count = SPA_MAX(count, source->count);
         for (size_t j = 0; j < source->count; j++) out[j] += source->samples[j];
         source->count = 0;
     }
-    // Keep an idle system tap alive while the player is paused.
-    if (system_audio && !count) count = 480 * 2;
+    // A running graph can deliver more than 10 ms in each buffer. Inserting
+    // silence between those buffers breaks the waveform and stretches time.
+    // Keep the tap alive only while no playback stream is running.
+    if (system_audio && !streaming && !count) count = 480 * 2;
     for (size_t i = 0; i < count; i++) out[i] = SPA_CLAMP(out[i], -1.0f, 1.0f);
     if (count && write(STDOUT_FILENO, out, count * sizeof(float)) != (ssize_t)(count * sizeof(float)))
         fail("Audio output disconnected or blocked");

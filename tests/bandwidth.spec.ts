@@ -42,8 +42,10 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
     const client = await electron.launch({
       args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
         ...(relay ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
-        ...(sustained ? ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-          '--disable-background-timer-throttling'] : []),
+        // All clients are active test endpoints, even when another Electron
+        // window obscures the sender on a single-monitor runner.
+        '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+        '--disable-background-timer-throttling',
         ...(invite ? [invite] : [])],
       env,
     })
