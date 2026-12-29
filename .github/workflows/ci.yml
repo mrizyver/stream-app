@@ -76,6 +76,16 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
           "${prefix[@]}" npm --prefix apps/web run e2e -- --reporter=list,github --forbid-only
+      - name: Save macOS visual differences
+        if: runner.os == 'macOS' && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-visual-differences
+          path: |
+            test-results/**/*.png
+            apps/web/test-results/**/*.png
+          retention-days: 3
+          if-no-files-found: ignore
       - name: Check the Pages proxy and isolated HTTPS room
         if: runner.os == 'Linux' && !cancelled()
         working-directory: apps/web
@@ -84,6 +94,18 @@ jobs:
           cli="$RUNNER_TEMP/pages/node_modules/.bin/wrangler"
           "$cli" pages functions build --outdir out/functions
           node --import tsx tests/pages-runtime.mjs "$cli"
+
+      - name: Test the download site using local Pages and D1
+        if: runner.os == 'Linux' && !cancelled()
+        working-directory: apps/site
+        run: |
+          cli="$RUNNER_TEMP/pages/node_modules/.bin/wrangler"
+          "$cli" d1 execute roomtone-comments --local --file migrations/0001_comments.sql
+          "$cli" pages dev --ip 127.0.0.1 --port 8788 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8788/ -o /dev/null
+          npm test
 
   native:
     strategy:

@@ -175,7 +175,18 @@ for (const engine of ['webkit', 'firefox'] as const) {
     expect((await captureState(host)).playbackMessages).toBe(0)
     await expect.poll(() => film(host).locator('video').evaluate(video => (video as HTMLVideoElement).videoWidth), {timeout: 15000})
       .toBeGreaterThan(0)
+    const retry = button(host, 'Start audio')
+    if (await retry.isVisible()) await retry.click()
     await expect.poll(async () => (await levels(host)).film, {timeout: 15000}).toBeGreaterThan(0.06)
+      .catch(async error => {
+        console.log(engine, 'audio state', await host.evaluate(() => {
+          const app = (window as unknown as TestWindow).roomtoneTest
+          const row = app.probe().find(item => item.kind === 'share')
+          return {context: row?.meter.context.state, volume: row?.volume, muted: row?.muted,
+            tracks: app.probe().map(item => item.kind)}
+        }))
+        throw error
+      })
     await button(host, 'Stream audio for Presenter').click()
     await host.getByLabel('Stream sound volume').fill('30')
     await expect.poll(async () => (await levels(host)).volume).toBe(0.3)

@@ -43,7 +43,7 @@ jobs:
           Write-Host "Audio endpoints: $($endpoints.Count)"
           $endpoints | Select-Object Status, FriendlyName | Format-Table
       - name: Install VB-CABLE on the disposable ARM64 VM
-        if: matrix.audio != 'tab' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: ./tests/windows-audio-device.ps1
       - name: Configure the virtual monitor

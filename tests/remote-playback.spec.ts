@@ -143,11 +143,15 @@ async function clearFocus(page: Page) {
 async function expectPulse(page: Page, name: string, trigger: () => Promise<void>) {
   const tile = page.locator('figure[data-kind=person][aria-label="' + name + '"]')
   const pulse = await tile.evaluateHandle(element => {
-    const state = {count: 0}
+    const state = {count: 0, icon: false, animation: ''}
     const observer = new MutationObserver(records => {
       for (const record of records) {
         for (const item of record.addedNodes) {
-          if (item instanceof HTMLElement && item.matches('[data-playback-notice]')) state.count++
+          if (item instanceof HTMLElement && item.matches('[data-playback-notice]')) {
+            state.count++
+            state.icon = !!item.querySelector('svg.lucide-play')
+            state.animation = getComputedStyle(item).animationName
+          }
         }
       }
     })
@@ -158,7 +162,7 @@ async function expectPulse(page: Page, name: string, trigger: () => Promise<void
     await trigger()
     await expect.poll(() => pulse.evaluate(({state}) => state.count)).toBe(1)
     await expect(tile.locator('[data-playback-notice]')).toHaveCount(0)
-    expect(await pulse.evaluate(({state}) => state.count)).toBe(1)
+    expect(await pulse.evaluate(({state}) => state)).toEqual({count: 1, icon: true, animation: 'playback-fade'})
   } finally {
     await pulse.evaluate(({observer}) => observer.disconnect())
     await pulse.dispose()
@@ -362,11 +366,7 @@ test('playback control starts enabled and follows the selected share from anywhe
   const notice = host.page.locator('figure[data-kind=person][aria-label=Bea] [data-playback-notice]')
   await expect(notice).toHaveCount(0)
   await clearFocus(guest.page)
-  await Promise.all([
-    expect(notice.locator('svg.lucide-play')).toBeVisible(),
-    expect(notice).toHaveCSS('animation-name', 'playback-fade'),
-    checkSpace(),
-  ])
+  await expectPulse(host.page, 'Bea', checkSpace)
   await expect(notice).toHaveCount(0)
   await alex.hover()
   await expectPulse(host.page, 'Bea', () => button(alex, 'Play or pause').click())

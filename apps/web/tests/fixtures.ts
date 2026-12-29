@@ -229,7 +229,9 @@ export const test = base.extend<{client: (engine?: 'chrome' | 'webkit' | 'firefo
         })
         contexts.push(context)
         await context.addInitScript(installSyntheticMedia)
-        return context.newPage()
+        const page = await context.newPage()
+        page.on('pageerror', error => console.error(engine, 'page error', error.name))
+        return page
       })
     } finally {
       await Promise.all(contexts.map(context => context.close()))
@@ -248,7 +250,14 @@ export async function join(page: Page, name: string, invitation?: string) {
   if (invitation) await page.getByRole('link', {name: 'Open in browser'}).click()
   await page.getByLabel('Your name').fill(name)
   await button(page, invitation ? 'Join room' : 'Create a room').click()
-  await expect(button(page, 'Leave')).toBeVisible()
+  const leave = button(page, 'Leave')
+  const error = page.getByRole('alert')
+  await expect(leave.or(error).first()).toBeVisible({timeout: 15000})
+  if (await error.isVisible()) {
+    const message = (await error.innerText()).replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+    throw new Error('Joining failed: ' + message)
+  }
+  await expect(leave).toBeVisible()
 }
 
 export async function copyInvitation(page: Page) {
