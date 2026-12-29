@@ -155,6 +155,12 @@ test('a failed first host connection closes the unused room and allows a fresh r
 for (const engine of ['webkit', 'firefox'] as const) {
   test(engine + ' host can watch a Chrome presentation and explain viewer limitations without capture', async ({client}) => {
     const host = await client(engine)
+    // Playwright's Windows WebKit port ships without Web Audio. Report that
+    // missing runtime capability explicitly instead of timing out on Join.
+    if (engine === 'webkit' && process.platform === 'win32') {
+      test.skip(!await host.evaluate(() => typeof AudioContext === 'function'),
+        'Windows WebKit lacks AudioContext. The same test runs on macOS and Linux.')
+    }
     const presenter = await client()
     await join(host, 'Viewer')
     await join(presenter, 'Presenter', await copyInvitation(host))

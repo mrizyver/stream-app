@@ -170,6 +170,8 @@ test('golden: camera orientation and Windows tab audio guide', {tag: '@golden'},
       void browser.loadURL(address)
     }, url)
     const tab = await next
+    // The title bar consumes different space across macOS releases.
+    await tab.setViewportSize({width: 630, height: 428})
     await expect(button(tab, 'Share tab audio')).toBeEnabled()
     await expect(tab).toHaveScreenshot('tab-audio-guide.png', {scale: 'css', animations: 'disabled'})
   } finally {
@@ -196,7 +198,17 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await button(host, 'Revoke playback control for Eli').click()
   await expect(button(host, 'Allow playback control for Eli')).toBeVisible()
   await host.mouse.move(0, 0)
-  await expect(access).toHaveScreenshot(nativeSnapshot('playback-access'), {scale: 'css', animations: 'disabled'})
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    // At a fractional origin, locator screenshots can include an extra row.
+    // Anchor the hosted capture to the nearest whole CSS pixel instead.
+    const box = (await access.boundingBox())!
+    expect(box.width).toBe(300)
+    expect(Math.abs(box.height - 291)).toBeLessThan(1)
+    const clip = {x: Math.round(box.x), y: Math.round(box.y), width: 300, height: 291}
+    await expect(host).toHaveScreenshot(nativeSnapshot('playback-access'), {clip, scale: 'css', animations: 'disabled'})
+  } else {
+    await expect(access).toHaveScreenshot('playback-access.png', {scale: 'css', animations: 'disabled'})
+  }
   await page.locator('figure[aria-label=Alex]').hover()
   await button(page, 'Audio for Alex').click()
   await page.locator('[data-source="Mic B"]').getByRole('button', {name: 'Mute', exact: true}).click()
@@ -368,7 +380,7 @@ test('golden: active microphone, stream and diagnostics', {tag: '@golden'}, asyn
   await page.mouse.move(0, 0)
   await expect(page.locator('.audio-activity')).toHaveCount(2)
   await expect(page.locator('#call-panel')).toHaveScreenshot(nativeSnapshot('diagnostics'), {scale: 'css', animations: 'disabled'})
-  await expect(page.locator('.call-bar')).toHaveScreenshot('audio-activity.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('.call-bar')).toHaveScreenshot(nativeSnapshot('audio-activity'), {scale: 'css', animations: 'disabled'})
   await button(page, 'Leave').click()
   const confirmation = page.getByRole('dialog', {name: 'Leave call?'})
   await expect(confirmation).toHaveScreenshot('leave-confirmation.png', {scale: 'css', animations: 'disabled'})
@@ -449,7 +461,7 @@ test('switches active camera and microphone from the toolbar without unmuting th
 
 test('layouts focus a presentation and fullscreen follows one speaker until sharing ends', async ({openClient}) => {
   const {page: host} = await openClient('Alex')
-  const {page: guest} = await openClient('Bea', await host.evaluate(() => window.testInvite))
+  const {page: guest, client} = await openClient('Bea', await host.evaluate(() => window.testInvite))
   const stage = guest.locator('.stage')
   const share = stage.locator('figure[data-kind=share]')
   const people = stage.locator('figure[data-kind=person]')
@@ -557,9 +569,15 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await share.hover()
   await button(share, 'Exit fullscreen').click()
   await expect(stage).toHaveAttribute('data-layout', 'sidebar')
+  await expect.poll(() => guest.evaluate(() => document.fullscreenElement === null)).toBe(true)
+  if (process.platform === 'darwin') {
+    // Chromium exits HTML fullscreen before the native Space transition ends.
+    await expect.poll(() => client.evaluate(({BrowserWindow}) =>
+      BrowserWindow.getAllWindows()[0].isFullScreen()), {timeout: 15000}).toBe(false)
+  }
   await share.hover()
   await button(share, 'Fullscreen').click()
-  await expect(pip).toBeVisible()
+  await expect(pip).toBeVisible({timeout: 15000})
   await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
   await expect.poll(async () => (await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
 

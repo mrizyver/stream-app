@@ -66,7 +66,7 @@ test('golden: lobby, viewer warning, presentation, mixer and fullscreen', {tag: 
   await button(viewer, 'Stream audio for Alex').click()
   await viewer.getByLabel('Stream sound volume').fill('30')
   await freeze(viewer)
-  await expect(viewer).toHaveScreenshot('film-and-mixer.png', {animations: 'disabled', scale: 'css'})
+  await expect(viewer).toHaveScreenshot(nativeSnapshot('film-and-mixer'), {animations: 'disabled', scale: 'css'})
   await viewer.keyboard.press('Escape')
   await button(viewer, 'Fullscreen').click()
   const speaker = viewer.locator('.speaker-pip')

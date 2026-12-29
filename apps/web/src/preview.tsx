@@ -74,6 +74,8 @@ function InputPreview({kind, displayName, device, choices, choose, settings, inp
     }).finally(finish)
 
     const stop = () => {
+      // Both the join action and the lobby effect cleanup can stop a preview.
+      if (disposed) return
       disposed = true
       finish()
       inputs.delete(kind)

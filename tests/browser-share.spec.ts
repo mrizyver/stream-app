@@ -172,24 +172,18 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       execFileSync('pwsh', ['-NoProfile', '-File', 'tests/windows-display.ps1', '-Dismiss'])
     }
     await micOn(page)
-    // The OS supplies localized names and may label even a single display
-    // "Screen 1". Resolve the display by its id, then use its accessible name.
-    let label = title
-    if (surface) {
-      const sources = await page.evaluate(async () => (await window.desktop.screens())
-        .map(({id, label}) => ({kind: id.split(':')[0], label})))
-      console.log('Available surfaces', sources.map(item => item.kind))
-      if (display) {
-        const screens = sources.filter(item => item.kind === 'screen')
-        expect(screens, 'Expected one virtual test display').toHaveLength(1)
-        label = screens[0].label
-      }
-    }
+    // The test picker exposes only the uniquely named browser and the
+    // display. Use the actual picker result: a second enumeration can cancel
+    // a pending request, and the OS can rename the screen between requests.
     await button(page, 'Share screen').click()
-    const radio = display && !surface
-      ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first()
-      : page.getByRole('radio', {name: label, exact: true})
-    await expect(radio).toBeVisible({timeout})
+    const picker = page.getByRole('dialog', {name: 'Share screen'})
+    await expect(picker).toBeVisible({timeout})
+    const radio = display
+      ? picker.locator('label').filter({hasNotText: title}).getByRole('radio')
+      : picker.getByRole('radio', {name: title, exact: true})
+    await expect(radio).toHaveCount(1, {timeout})
+    await expect(radio).toBeVisible()
+    console.log('Picker ready', display ? 'display' : 'window')
     if (evidence) await shot(page, '01-picker')
     await radio.check()
     if (evidence) {
@@ -506,16 +500,20 @@ test('real browser video, stream sound and microphone reach the viewer', async (
         win.webContents.setBackgroundThrottling(false)
         win.hide()
       })
-      await Promise.all([host && receive(host.page, host.client).catch(error => {
-        console.error('Viewer failed:', error.message)
-        throw error
-      }), guest && present(guest, true)])
+      await Promise.all([host && receive(host.page, host.client), guest && present(guest, true)])
     }
     if (role === 'guest') await expect(button(guest!.page, 'Join room')).toBeVisible({timeout})
   } catch (error) {
     for (const client of clients) {
       const page = await client.firstWindow()
-      console.error(await page.getByRole('alert').allTextContents())
+      const status = await page.evaluate(() => ({
+        picker: !!document.querySelector('.share-picker[open]'),
+        loading: document.querySelector('.share-grid')?.getAttribute('aria-busy'),
+        choices: document.querySelectorAll('.share-grid input').length,
+        share: !!document.querySelector('figure[data-kind=share] video'),
+        errors: document.querySelectorAll('[role=alert]').length,
+      }))
+      console.error('Capture state', status)
     }
     throw error
   } finally {

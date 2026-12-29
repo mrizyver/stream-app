@@ -125,6 +125,15 @@ export function installSyntheticMedia(realTab = false, callSeconds = 0) {
     oscillator.connect(gain).connect(output)
     oscillator.start()
     void context.resume()
+    if (!film && /AppleWebKit/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent)) {
+      // A constant sine can be removed as background noise by the WebKit
+      // microphone pipeline. Keep its frequency but give it a speech envelope.
+      for (let second = 0; second <= 60; second++) {
+        gain.gain.setValueAtTime(0.16, second)
+        gain.gain.linearRampToValueAtTime(0.03, second + 0.3)
+        gain.gain.linearRampToValueAtTime(0.16, second + 0.5)
+      }
+    }
     if (film) {
       // Clock the image and the pulse from the same synthetic sender clock.
       for (let second = 1; second <= (callSeconds ? callSeconds + 360 : 60); second++) {
