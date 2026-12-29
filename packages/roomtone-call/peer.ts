@@ -88,7 +88,7 @@ export class Peer {
               private settings: () => VideoSettings, private send: (signal: Signal) => void,
               private changed: () => void, private fail: (error: unknown) => void,
               private rebuild?: () => void, public recoveryStart?: number,
-              private reportConnection?: (detail: string) => void, private browserPlayback = false) {
+              private reportConnection?: (detail: string) => void) {
     this.connection = new RTCPeerConnection({
       iceServers: local ? [] : [{urls: 'stun:stun.cloudflare.com:3478'}],
       bundlePolicy: 'max-bundle',
@@ -297,7 +297,7 @@ export class Peer {
         other.source.pair && other.source.pair === entry.source.pair)
       // The audio worklet and local mixer add latency beyond RTP playout.
       // Keep paired tracks on the same MediaStream and compensate only video.
-      if (!paired || !this.delays.has(entry.receiver)) this.setDelay(entry.receiver, paired ? 48 : 0)
+      if (paired !== this.delays.has(entry.receiver)) this.setDelay(entry.receiver, paired ? 48 : 0)
     }
     this.changed()
   }
@@ -335,11 +335,10 @@ export class Peer {
       // to avoid chasing individual frame intervals or abrupt network jitter.
       const drift = picture - sound
       if (Math.abs(drift) > 500) continue
-      // Browser film playback can retain a large requested delay after
-      // congestion subsides. Release that excess while the video clock
-      // trails audio, without chasing small offsets at the normal target.
+      // Both clients can retain a large requested delay after a slow path
+      // recovers. Release excess delay once video is no longer ahead.
       if (Math.abs(drift) < 35) {
-        if (this.browserPlayback && delay > 48 && drift < 0) {
+        if (delay > 48 && drift < 0) {
           this.setDelay(video.receiver, Math.max(48, delay - 10))
         }
         continue
@@ -347,6 +346,10 @@ export class Peer {
       const correction = Math.max(-20, Math.min(20, drift / 2))
       this.setDelay(video.receiver, Math.max(12, Math.min(160, delay + correction)))
     }
+  }
+
+  private motion(entry: Publication) {
+    return entry.source.kind === 'share' && (entry.filmTab || entry.track.contentHint === 'motion')
   }
 
   private group(entry: Publication) {
@@ -469,7 +472,7 @@ export class Peer {
       // accumulating packets. A smaller frame alone can still burst at
       // the previous rate when the available uplink falls abruptly.
       const adaptiveScreen = screen && settings.adaptive && this.override === null
-      const motion = adaptiveScreen && entry.filmTab
+      const motion = adaptiveScreen && this.motion(entry)
       // Keep the film budget proportional to frame rate. A fixed ceiling
       // at 24 fps would allow larger bursts precisely when the link is slower.
       if (motion && height === 1080) maximum = Math.min(3_000_000, Math.round(maximum * .6))
@@ -502,7 +505,7 @@ export class Peer {
         quality + (paused ? ' paused' : restored ? ' active' : '') + this.link)
     }
     this.plan = plan
-    if (!settings.adaptive || this.override !== null || plan.share < 720 || !entries.some(entry => entry.filmTab)) {
+    if (!settings.adaptive || this.override !== null || plan.share < 720 || !entries.some(entry => this.motion(entry))) {
       clearTimeout(this.filmCheck)
       this.filmCheck = undefined
     } else if (!this.filmCheck) {
@@ -518,7 +521,7 @@ export class Peer {
   }
 
   // A sudden loss of uplink can fill the packet queue before the regular
-  // two-second sample. Check only active high-resolution browser films.
+  // two-second sample. Check high-resolution tab and desktop motion shares.
   // Leave recovery, CPU checks and playback alignment on their normal clock.
   private watchFilm(previous?: RTCOutboundRtpStreamStats) {
     const timer = setTimeout(() => this.queue(async () => {
@@ -526,7 +529,7 @@ export class Peer {
       let video: RTCOutboundRtpStreamStats | undefined
       if (this.connection.connectionState === 'connected') {
         const stats = await this.connection.getStats()
-        const film = [...this.senders].find(([entry]) => entry.filmTab)
+        const film = [...this.senders].find(([entry]) => this.motion(entry))
         const mid = this.connection.getTransceivers().find(item => item.sender === film?.[1])?.mid
         const reports = [...stats.values()]
         const transport = reports.find(item => item.type === 'transport' && item.selectedCandidatePairId)
@@ -726,7 +729,7 @@ export class Peer {
     this.bandwidth = updateBandwidth(this.bandwidth, this.effectiveSettings(this.settings()),
       entries.some(entry => entry.source.kind === 'share'), entries.some(entry => entry.source.kind === 'camera'),
       entries.filter(entry => entry.track.kind === 'audio').length, available ?? NaN, limited, this.load.reduced,
-      entries.some(entry => entry.filmTab))
+      entries.some(entry => this.motion(entry)))
     if (previous !== this.bandwidth.estimate) await this.applyPlan()
   }
 

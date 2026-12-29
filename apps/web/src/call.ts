@@ -131,7 +131,7 @@ export class WebCall {
         else if (detail.includes('stalled') || detail.includes('inbound RTP unchanged')) diagnostics.log('media stalled')
         else if (detail.includes('inbound RTP resumed')) diagnostics.log('media resumed')
         else if (detail.includes('rebuilding') || detail.includes('restart')) diagnostics.log('recovery')
-      }, true)
+      })
     await this.mesh.connect()
     connected = true
   }

@@ -33,7 +33,7 @@ export class Mesh {
               private settings: () => VideoSettings, private changed: () => void,
               private fail: (error: unknown) => void, private disconnect: () => void,
               private playback?: (peer: string, message: unknown) => void,
-              private reportConnection?: (detail: string) => void, private browserPlayback = false) {}
+              private reportConnection?: (detail: string) => void) {}
 
   connect() {
     return new Promise<void>((resolve, reject) => {
@@ -229,7 +229,7 @@ export class Mesh {
       this.changed()
     }, this.fail, () => {
       if (this.peers.get(id) === peer) this.replace(id, true)
-    }, recoveryStart, detail => this.log(detail), this.browserPlayback)
+    }, recoveryStart, detail => this.log(detail))
     this.peers.set(id, peer)
     this.participants.set(id, person)
     // A replacement may get no answer if only the other side saw a departure.

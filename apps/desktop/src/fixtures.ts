@@ -93,6 +93,8 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     ctx.putImageData(pixels, 0, 0)
   }
   const video = canvas.captureStream(30).getVideoTracks()[0]
+  // Use the same encoder hint as a desktop screen capture.
+  video.contentHint = 'motion'
   const start = context.currentTime
   const timestamps: number[] = []
   if (!returnOnly) Object.assign(window, {movieTimestamps: timestamps})

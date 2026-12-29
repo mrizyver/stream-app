@@ -380,8 +380,13 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   console.log('Video minus audio (ms)', signed.map(Math.round), await page.evaluate(async () => {
     const peer = (window as unknown as TestWindow).peers.at(-1)!
     const reports = [...(await peer.getStats()).values()]
-    const video = reports.find(row => row.type === 'inbound-rtp' && row.kind === 'video' && row.frameWidth > 1000)
-    const audio = reports.find(row => row.type === 'inbound-rtp' && row.kind === 'audio' && row.mid === '4')
+    const state = window as unknown as TestWindow
+    const tile = document.querySelector<HTMLVideoElement>('figure[data-kind=share] video')
+    const track = (tile?.srcObject as MediaStream | null)?.getVideoTracks()[0]
+    const group = track && state.trackStreams.get(track.id)
+    const paired = reports.filter(row => row.type === 'inbound-rtp' && group && state.trackStreams.get(row.trackIdentifier) === group)
+    const video = paired.find(row => row.kind === 'video')
+    const audio = paired.find(row => row.kind === 'audio')
     const receiver = peer.getTransceivers().find(item => item.mid === video?.mid)?.receiver
     return {height: video?.frameHeight, target: receiver?.jitterBufferTarget,
       rtp: Math.round(video?.estimatedPlayoutTimestamp - audio?.estimatedPlayoutTimestamp),

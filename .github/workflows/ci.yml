@@ -19,6 +19,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm --prefix apps/web run typecheck
+      - run: npm --prefix apps/web test
       - name: Native fullscreen re-entry and PiP
         run: npx --no-install playwright test tests/layout.spec.ts -g "layouts focus" --repeat-each=3 --reporter=list,github --forbid-only
       - name: Paired presentation with three clients
@@ -32,3 +34,16 @@ jobs:
         env:
           ROOMTONE_TEST_UDP: '1'
         run: npx --no-install playwright test tests/bandwidth.spec.ts -g "10-second UDP outage" --reporter=list,github --forbid-only
+      - name: Measure 1080p moving presentation and both cameras
+        if: always()
+        env:
+          ROOMTONE_PERFORMANCE_SECONDS: '180'
+        run: npx --no-install playwright test tests/bandwidth.spec.ts -g "sustained 1080p30" --reporter=list,github --forbid-only
+      - name: Keep the timing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-timing
+          path: test-results/**/summary.json
+          if-no-files-found: warn
+          retention-days: 3

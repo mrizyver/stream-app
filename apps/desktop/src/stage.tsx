@@ -47,7 +47,7 @@ function ShareTile({call, outputs, share, focused, fullscreen, speaker, speaking
   useEffect(() => {
     if (!fullscreen) setHideSpeaker(false)
   }, [fullscreen])
-  return <figure data-kind="share" data-focus={focused} aria-label={share.name + ' · ' + share.label}
+  return <figure data-kind="share" data-share-id={share.id} data-focus={focused} aria-label={share.name + ' · ' + share.label}
     data-playback-target={shortcut === 'toggle' && allowed}
     tabIndex={0} aria-keyshortcuts={seek ? (play ? 'Space ArrowLeft ArrowRight' : 'ArrowLeft ArrowRight') : play ? 'Space' : undefined}
     aria-description={play ? 'Press Space to play or pause' + (seek ? ' or the arrow keys to seek' : '') :
@@ -122,7 +122,8 @@ export function Stage({call, outputs, layout, speakers, fullId, setFullId, devic
 
   useEffect(() => {
     const changed = () => {
-      if (!document.fullscreenElement) setFullId('')
+      // Only a confirmed HTML fullscreen element owns the speaker and controls.
+      setFullId(document.fullscreenElement?.getAttribute('data-share-id') ?? '')
     }
     document.addEventListener('fullscreenchange', changed)
     return () => document.removeEventListener('fullscreenchange', changed)
@@ -132,13 +133,15 @@ export function Stage({call, outputs, layout, speakers, fullId, setFullId, devic
       if (document.fullscreenElement === tile) {
         await document.exitFullscreen()
       } else {
-        setFullId(id)
         // Removing the shared tile also releases its fullscreen session.
         await tile.requestFullscreen()
-        if (document.fullscreenElement === tile) tile.focus({preventScroll: true})
+        if (document.fullscreenElement === tile) {
+          setFullId(id)
+          tile.focus({preventScroll: true})
+        }
       }
     } catch (error) {
-      setFullId('')
+      if (!document.fullscreenElement) setFullId('')
       call.fail(error)
     }
   }

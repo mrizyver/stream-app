@@ -8,7 +8,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function recoveryPeer(browserPlayback = false) {
+function recoveryPeer() {
   vi.useFakeTimers()
   const log = vi.fn()
   vi.stubGlobal('window', {desktop: {logEvent: log}})
@@ -42,7 +42,7 @@ function recoveryPeer(browserPlayback = false) {
     close() {}
   })
   const peer = new Peer({identity: 'one', name: 'Alex'}, true, true, () => defaultVideoSettings,
-    vi.fn(), vi.fn(), fail, rebuild, undefined, undefined, browserPlayback)
+    vi.fn(), vi.fn(), fail, rebuild)
   const pc = peer.connection
   const change = (state: RTCPeerConnectionState) => {
     Object.defineProperty(pc, 'connectionState', {value: state, configurable: true})
@@ -53,8 +53,8 @@ function recoveryPeer(browserPlayback = false) {
   return {peer, change, restart, rebuild, fail, report, log, source, encoder, sender, screen}
 }
 
-it.each([true, false])('releases excess paired delay only for browser playback (browser=$0)', async browser => {
-  const {peer} = recoveryPeer(browser)
+it('releases excess paired delay when video no longer leads audio', async () => {
+  const {peer} = recoveryPeer()
   const pc = peer.connection
   const video = {track: {kind: 'video', readyState: 'live'}, jitterBufferTarget: 0}
   const audio = {track: {kind: 'audio', readyState: 'live'}}
@@ -78,9 +78,9 @@ it.each([true, false])('releases excess paired delay only for browser playback (
     expect(video.jitterBufferTarget).toBe(88)
     drift = -12
     await vi.advanceTimersByTimeAsync(2000)
-    expect(video.jitterBufferTarget).toBe(browser ? 78 : 88)
+    expect(video.jitterBufferTarget).toBe(78)
     await vi.advanceTimersByTimeAsync(8000)
-    expect(video.jitterBufferTarget).toBe(browser ? 48 : 88)
+    expect(video.jitterBufferTarget).toBe(48)
   } finally { peer.close() }
 })
 
@@ -232,13 +232,14 @@ it('reduces a moving presentation after recurring input dips without stopping ei
 })
 
 it.each([
-  {filmTab: true, preference: 'maintain-framerate', maximum: 3_000_000},
-  {filmTab: undefined, preference: 'maintain-resolution', maximum: 5_000_000},
-])('isolates automatic film sender settings from desktop and manual sharing (filmTab=$filmTab)', async ({
-  filmTab, preference, maximum,
+  {filmTab: true, contentHint: '', preference: 'maintain-framerate', maximum: 3_000_000},
+  {filmTab: undefined, contentHint: 'motion', preference: 'maintain-framerate', maximum: 3_000_000},
+  {filmTab: undefined, contentHint: 'detail', preference: 'maintain-resolution', maximum: 5_000_000},
+])('prioritizes moving shares in automatic mode (filmTab=$filmTab, hint=$contentHint)', async ({
+  filmTab, contentHint, preference, maximum,
 }) => {
   const {peer, screen} = recoveryPeer()
-  const track = {kind: 'video', enabled: true, getSettings: () => ({height: 1080})} as MediaStreamTrack
+  const track = {kind: 'video', enabled: true, contentHint, getSettings: () => ({height: 1080})} as MediaStreamTrack
   const expectSender = (degradationPreference: string, maxBitrate: number) => {
     expect(screen.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
       degradationPreference,

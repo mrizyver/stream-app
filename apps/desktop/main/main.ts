@@ -396,16 +396,35 @@ app.whenReady().then(async()=>{
   handle('pip-update',snapshot=>pip!.update(snapshot))
   if(process.platform==='darwin'){
     // Keep the native Space transition independent of Chromium's fullscreen lifecycle.
-    let restoreWindow=false
+    let managed=false
+    let requested=false
+    let transitioning=false
+    const updateFullscreen=()=>{
+      if(!managed || transitioning || win.isDestroyed())return
+      if(win.isFullScreen()===requested){
+        if(!requested)managed=false
+        return
+      }
+      transitioning=true
+      win.setFullScreen(requested)
+    }
+    const completed=()=>{
+      transitioning=false
+      updateFullscreen()
+    }
+    win.on('enter-full-screen',completed)
+    win.on('leave-full-screen',completed)
     win.webContents.on('enter-html-full-screen',()=>{
-      // Only a real fullscreen transition needs to reveal a hidden test window.
       if(backgroundTest && !win.isVisible())win.showInactive()
-      restoreWindow=!win.isFullScreen()
-      if(restoreWindow)win.setFullScreen(true)
+      // Keep a window that was already fullscreen in its original Space.
+      if(!managed && win.isFullScreen())return
+      managed=true
+      requested=true
+      updateFullscreen()
     })
     win.webContents.on('leave-html-full-screen',()=>{
-      if(restoreWindow)win.setFullScreen(false)
-      restoreWindow=false
+      requested=false
+      updateFullscreen()
     })
   }
   if(testMode || app.commandLine.hasSwitch('mute-audio')) win.webContents.setAudioMuted(true)
