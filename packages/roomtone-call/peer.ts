@@ -66,6 +66,7 @@ export class Peer {
   private readonly streams = new Map<string, MediaStream>()
   private readonly received = new Map<string, RTCRtpReceiver>()
   private readonly delays = new Map<RTCRtpReceiver, number>()
+  private buffers = new Map<string, {emitted: number; delay: number}>()
   private readonly pendingIce: RTCIceCandidateInit[] = []
   private metadata: Metadata[] = []
   private operations = Promise.resolve()
@@ -314,26 +315,45 @@ export class Peer {
 
   private align(stats: RTCStatsReport) {
     const timestamps = new Map<string, number>()
+    const buffers = new Map<string, {emitted: number; delay: number}>()
+    const recent = new Map<string, number>()
     stats.forEach(report => {
-      if (report.type === 'inbound-rtp' && report.estimatedPlayoutTimestamp > 0) {
-        timestamps.set(report.mid, report.estimatedPlayoutTimestamp)
+      if (report.type !== 'inbound-rtp') return
+      if (report.estimatedPlayoutTimestamp > 0) timestamps.set(report.mid, report.estimatedPlayoutTimestamp)
+      const {mid, jitterBufferDelay: delay, jitterBufferEmittedCount: emitted} = report
+      if (!Number.isFinite(delay) || !Number.isFinite(emitted)) return
+      const previous = this.buffers.get(report.id)
+      buffers.set(report.id, {emitted, delay})
+      if (previous && emitted > previous.emitted && delay >= previous.delay) {
+        recent.set(mid, (delay - previous.delay) * 1000 / (emitted - previous.emitted))
       }
     })
-    const time = (entry: RemoteSource) => {
-      const mid = this.connection.getTransceivers().find(item => item.receiver === entry.receiver)?.mid
-      return mid ? timestamps.get(mid) : undefined
-    }
+    this.buffers = buffers
+    const slots = this.connection.getTransceivers()
+    const mid = (entry: RemoteSource) => slots.find(item => item.receiver === entry.receiver)?.mid ?? ''
     for (const video of this.incoming.values()) {
       const delay = this.delays.get(video.receiver)
       if (!delay || video.muted) continue
       const audio = [...this.incoming.values()].find(item => ['app', 'system'].includes(item.source.kind) &&
         !item.muted && item.source.pair === video.source.pair)
       if (!audio) continue
-      const sound = time(audio)
-      const picture = time(video)
+      const sound = timestamps.get(mid(audio))
+      const picture = timestamps.get(mid(video))
+      const audioBuffer = recent.get(mid(audio))
+      const videoBuffer = recent.get(mid(video))
+      // RTP clocks can report a video lag even when audio is sitting in a
+      // much deeper buffer. Compare the last interval, not lifetime averages.
+      // Keep the 48 ms allowance for the receiver's audio graph.
+      if (audioBuffer !== undefined && videoBuffer !== undefined) {
+        const difference = audioBuffer + 48 - videoBuffer
+        if (Math.abs(difference) > 30) {
+          const correction = Math.max(-35, Math.min(35, difference / 2))
+          this.setDelay(video.receiver, Math.round(Math.max(12, Math.min(160, delay + correction))))
+        }
+        continue
+      }
+      // Older receivers can expose only the estimated playout timestamps.
       if (!sound || !picture) continue
-      // Both RTP clocks refer to the same media timeline. Correct slowly
-      // to avoid chasing individual frame intervals or abrupt network jitter.
       const drift = picture - sound
       if (Math.abs(drift) > 500) continue
       // Both clients can retain a large requested delay after a slow path
@@ -762,6 +782,7 @@ export class Peer {
     clearTimeout(this.filmCheck)
     clearTimeout(this.frameCheck)
     this.connection.close()
+    this.buffers.clear()
     this.encoders.clear()
     this.stalledEncoders.clear()
     this.restartedEncoders.clear()

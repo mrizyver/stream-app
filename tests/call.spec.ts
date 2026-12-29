@@ -11,6 +11,7 @@ declare global {
   interface Window {
     probe: (tapered?: boolean) => Reading[]
     testInvite: string
+    testBandwidthState: (name: string) => {camera: number; share: number; fps: number}
     reconnect: () => Promise<void>
     measureMovie: () => {flashes: number[]; pulses: number[]; stop: () => void}
     movieTimestamps: number[]
@@ -650,8 +651,19 @@ test('silent room with independent mixes, recovery and five participants', async
     }
     await first.keyboard.press('Escape')
     for (const listener of [first, second]) {
-      await expect.poll(() => listener.locator('video').evaluate(video => (video as HTMLVideoElement).videoWidth), {timeout: 15000})
-        .toBeGreaterThan(0)
+      // The share can arrive before the first frame, or temporarily be
+      // represented by the paused tile. Keep the entire wait in one poll.
+      const share = listener.locator('figure[data-kind=share] video')
+      await expect.poll(() => share.evaluateAll(elements =>
+        (elements[0] as HTMLVideoElement | undefined)?.videoWidth ?? 0), {timeout: 15000})
+        .toBeGreaterThan(0).catch(async error => {
+          console.log('Initial presentation', await listener.evaluate(() => ({
+            video: document.querySelector('figure[data-kind=share]')?.textContent,
+            error: document.querySelector('[role=alert]')?.textContent,
+            audio: window.probe().map(({label, rms, playing}) => ({label, rms, playing})),
+          })), await sender.evaluate(() => ['Bea', 'Chris'].map(name => window.testBandwidthState(name))))
+          throw error
+        })
       for (const [index, label] of ['Mic A', 'Mic B', 'Movie audio'].entries()) await signal(listener, label, index)
     }
     await Promise.all(clients.map(client => client.evaluate(({app}) => { app.getAppMetrics() })))

@@ -69,9 +69,14 @@ it('releases excess paired delay when video no longer leads audio', async () => 
     {mid: '5', name: encodeSource({kind: 'system', id: 'sound', pair: 'film', label: 'Sound'}), muted: false},
   ]})
   let drift = 80
+  let audioDelay = 0
+  let videoDelay = 0
+  let emitted = 0
   vi.spyOn(pc, 'getStats').mockImplementation(async () => new Map([
-    ['video', {type: 'inbound-rtp', mid: '4', estimatedPlayoutTimestamp: 1000 + drift}],
-    ['audio', {type: 'inbound-rtp', mid: '5', estimatedPlayoutTimestamp: 1000}],
+    ['video', {id: 'video', type: 'inbound-rtp', mid: '4', estimatedPlayoutTimestamp: 1000 + drift,
+      jitterBufferDelay: videoDelay, jitterBufferEmittedCount: emitted}],
+    ['audio', {id: 'audio', type: 'inbound-rtp', mid: '5', estimatedPlayoutTimestamp: 1000,
+      jitterBufferDelay: audioDelay, jitterBufferEmittedCount: emitted}],
   ]) as RTCStatsReport)
   try {
     await vi.advanceTimersByTimeAsync(4000)
@@ -80,6 +85,19 @@ it('releases excess paired delay when video no longer leads audio', async () => 
     await vi.advanceTimersByTimeAsync(2000)
     expect(video.jitterBufferTarget).toBe(78)
     await vi.advanceTimersByTimeAsync(8000)
+    expect(video.jitterBufferTarget).toBe(48)
+    // The timestamp alone would reduce the delay, even though the audio
+    // jitter buffer has started holding an extra 100 ms of sound.
+    drift = -100
+    emitted += 100
+    audioDelay += 15
+    videoDelay += 5
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(video.jitterBufferTarget).toBe(83)
+    emitted += 100
+    audioDelay += 5
+    videoDelay += 20
+    await vi.advanceTimersByTimeAsync(2000)
     expect(video.jitterBufferTarget).toBe(48)
   } finally { peer.close() }
 })
