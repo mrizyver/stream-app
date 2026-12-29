@@ -577,7 +577,16 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   }
   await share.hover()
   await button(share, 'Fullscreen').click()
-  await expect(pip).toBeVisible({timeout: 15000})
+  await expect(pip).toBeVisible({timeout: 15000}).catch(async error => {
+    console.log('Fullscreen re-entry', await guest.evaluate(() => ({
+      html: !!document.fullscreenElement, layout: document.querySelector('.stage')?.getAttribute('data-layout'),
+      speaker: !!document.querySelector('.speaker-pip'), error: document.querySelector('[role=alert]')?.textContent,
+    })), await client.evaluate(({BrowserWindow}) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      return {native: win.isFullScreen(), visible: win.isVisible(), focused: win.isFocused()}
+    }))
+    throw error
+  })
   await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
   await expect.poll(async () => (await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
 

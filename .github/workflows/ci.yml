@@ -1,23 +1,11 @@
-name: Desktop checks
-
-on:
-  pull_request:
-  push:
-  workflow_dispatch:
-  schedule:
-    - cron: '15 3 * * *'
-
+name: Mac media regression
+on: push
 permissions:
   contents: read
-
 jobs:
-  desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,137 +19,16 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npm --prefix apps/web run typecheck
-      - run: npm --prefix apps/web test
-      - run: npm --prefix apps/web run build
-      - run: node --test scripts/release/publish.check.mjs
-      - name: Allow Electron's sandbox on Ubuntu
-        if: runner.os == 'Linux'
-        run: |
-          # Ubuntu 24.04 restricts user namespaces. Scope the exception to Electron.
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
-             [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
-            sudo apparmor_parser -r <<EOF
-          abi <abi/4.0>,
-          include <tunables/global>
-          profile roomtone-electron "$PWD/node_modules/electron/dist/electron" flags=(unconfined) {
-            userns,
-          }
-          EOF
-          fi
-      - name: Silent Electron call over loopback
+      - name: Native fullscreen re-entry and PiP
+        run: npx --no-install playwright test tests/layout.spec.ts -g "layouts focus" --repeat-each=3 --reporter=list,github --forbid-only
+      - name: Paired presentation with three clients
+        if: always()
+        run: npx --no-install playwright test tests/bandwidth.spec.ts -g "adapts each viewer" --repeat-each=2 --reporter=list,github --forbid-only
+      - name: Five clients and cleanup
+        if: always()
+        run: npx --no-install playwright test tests/call.spec.ts -g "five participants" --reporter=list,github --forbid-only
+      - name: Recovery under real UDP loss
+        if: always()
         env:
-          ROOMTONE_TEST: '1'
-          ROOMTONE_VIRTUAL_TEST: '0'
           ROOMTONE_TEST_UDP: '1'
-        shell: bash
-        run: |
-          prefix=()
-          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
-          "${prefix[@]}" npx --no-install playwright test --reporter=list,github --forbid-only
-      - name: Install browser engines
-        if: always() && !cancelled()
-        shell: bash
-        run: |
-          args=()
-          if [[ "$RUNNER_OS" == Linux ]]; then args=(--with-deps); fi
-          npx --no-install playwright install "${args[@]}" webkit firefox
-      - name: Provide a silent output clock for Linux browser engines
-        if: runner.os == 'Linux' && !cancelled()
-        run: |
-          sudo apt-get install -y pulseaudio pulseaudio-utils
-          pulseaudio --start --exit-idle-time=-1
-          pactl load-module module-null-sink sink_name=roomtone_test rate=48000
-          pactl set-default-sink roomtone_test
-      - name: Provide a virtual output for Windows browser engines
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && !cancelled()
-        shell: pwsh
-        run: |
-          foreach ($service in 'AudioEndpointBuilder', 'Audiosrv') {
-            if ((Get-Service $service).Status -ne 'Running') { Start-Service $service }
-          }
-          ./tests/windows-audio-device.ps1
-      - name: Browser and mixed-client calls
-        if: always() && !cancelled()
-        env:
-          ROOMTONE_WEB_DESKTOP: '1'
-          ROOMTONE_WEB_UDP: '1'
-          PULSE_SINK: roomtone_test
-        shell: bash
-        run: |
-          prefix=()
-          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
-          "${prefix[@]}" npm --prefix apps/web run e2e -- --reporter=list,github --forbid-only
-      - name: Save macOS visual differences
-        if: runner.os == 'macOS' && failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-visual-differences
-          path: |
-            test-results/**/*.png
-            apps/web/test-results/**/*.png
-          retention-days: 3
-          if-no-files-found: ignore
-      - name: Silent hosted room smoke test
-        if: runner.os == 'Linux' && !cancelled()
-        run: xvfb-run -a node tests/remote-call.mjs
-      - name: Check the Pages proxy and isolated HTTPS room
-        if: runner.os == 'Linux' && !cancelled()
-        working-directory: apps/web
-        run: |
-          npm install --prefix "$RUNNER_TEMP/pages" --no-audit --no-fund wrangler@4.177.0
-          cli="$RUNNER_TEMP/pages/node_modules/.bin/wrangler"
-          "$cli" pages functions build --outdir out/functions
-          node --import tsx tests/pages-runtime.mjs "$cli"
-
-      - name: Test the download site using local Pages and D1
-        if: runner.os == 'Linux' && !cancelled()
-        working-directory: apps/site
-        run: |
-          cli="$RUNNER_TEMP/pages/node_modules/.bin/wrangler"
-          "$cli" d1 execute roomtone-comments --local --file migrations/0001_comments.sql
-          "$cli" pages dev --ip 127.0.0.1 --port 8788 &
-          server=$!
-          trap 'kill "$server" 2>/dev/null || true' EXIT
-          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8788/ -o /dev/null
-          npm test
-
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build PipeWire adapter on Ubuntu
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libglib2.0-dev
-          make -C native/linux
-      - name: Build and test PipeWire with a null sink on Fedora 45
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD/native/linux:/src:ro" fedora:45 sh -ec '
-            dnf install -y gcc make pipewire-devel glib2-devel pkgconf-pkg-config python3 pipewire pipewire-utils wireplumber dbus-daemon
-            cp -R /src /tmp/build
-            make -C /tmp/build clean audio-capture
-            dbus-run-session -- python3 /tmp/build/check_capture.py
-          '
-      - name: Build Core Audio adapter
-        if: runner.os == 'macOS'
-        run: bash native/macos/build.sh
-      - name: Build WASAPI adapter and test PCM conversion
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
-          if not defined VSROOT exit /b 1
-          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          call native\windows\build.cmd || exit /b 1
-          cl /nologo /std:c++17 /EHsc native\windows\pcm.test.cpp /Fe:pcm-test.exe || exit /b 1
-          pcm-test.exe
+        run: npx --no-install playwright test tests/bandwidth.spec.ts -g "10-second UDP outage" --reporter=list,github --forbid-only

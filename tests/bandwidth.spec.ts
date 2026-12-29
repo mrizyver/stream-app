@@ -377,7 +377,16 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   if (!timing) return
   const signed = timing.pulses.map(pulse => timing.flashes.map(flash => flash - pulse)
     .sort((a, b) => Math.abs(a) - Math.abs(b))[0]).filter(offset => Math.abs(offset) < 500)
-  console.log('Video minus audio (ms)', signed.map(Math.round))
+  console.log('Video minus audio (ms)', signed.map(Math.round), await page.evaluate(async () => {
+    const peer = (window as unknown as TestWindow).peers.at(-1)!
+    const reports = [...(await peer.getStats()).values()]
+    const video = reports.find(row => row.type === 'inbound-rtp' && row.kind === 'video' && row.frameWidth > 1000)
+    const audio = reports.find(row => row.type === 'inbound-rtp' && row.kind === 'audio' && row.mid === '4')
+    const receiver = peer.getTransceivers().find(item => item.mid === video?.mid)?.receiver
+    return {height: video?.frameHeight, target: receiver?.jitterBufferTarget,
+      rtp: Math.round(video?.estimatedPlayoutTimestamp - audio?.estimatedPlayoutTimestamp),
+      fps: video?.framesPerSecond, buffer: Math.round(1000 * video?.jitterBufferDelay / video?.jitterBufferEmittedCount)}
+  }))
   const offsets = signed.map(Math.abs)
   expect(offsets.length).toBeGreaterThanOrEqual(2)
   return offsets
