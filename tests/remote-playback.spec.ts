@@ -711,11 +711,15 @@ test('floating picture-in-picture follows speakers and preserves playback access
   const notice = pip.locator('[data-playback-notice]')
   const frames = await pip.evaluateHandle(() => {
     const camera = document.querySelector('img')!
-    const result = {interrupted: false, framesDuringPulse: 0, pulses: 0}
+    const result = {interrupted: false, framesDuringPulse: 0, pulses: 0, icon: false, fill: ''}
     const observer = new MutationObserver(records => {
       for (const record of records) {
         for (const added of record.addedNodes) {
-          if (added instanceof HTMLElement && added.matches('[data-playback-notice]')) result.pulses++
+          if (added instanceof HTMLElement && added.matches('[data-playback-notice]')) {
+            result.pulses++
+            result.icon = !!added.querySelector('svg.lucide-play')
+            result.fill = getComputedStyle(added).animationFillMode
+          }
         }
       }
       if (!camera.isConnected || document.querySelector('[data-pip-speaker]')?.textContent !== 'Chris') {
@@ -730,11 +734,8 @@ test('floating picture-in-picture follows speakers and preserves playback access
     })
     return {result, observer}
   })
-  await Promise.all([
-    expect(notice.locator('svg.lucide-play')).toBeVisible(),
-    expect(notice).toHaveCSS('animation-fill-mode', 'forwards'),
-    guest.page.keyboard.press('Space'),
-  ])
+  await guest.page.keyboard.press('Space')
+  await expect.poll(() => frames.evaluate(({result}) => result.pulses)).toBe(1)
   await expect(notice).toHaveCount(0)
   const playback = await frames.evaluate(({result, observer}) => {
     observer.disconnect()
@@ -742,6 +743,8 @@ test('floating picture-in-picture follows speakers and preserves playback access
   })
   expect(playback.interrupted).toBe(false)
   expect(playback.pulses).toBe(1)
+  expect(playback.icon).toBe(true)
+  expect(playback.fill).toBe('forwards')
   expect(playback.framesDuringPulse).toBeGreaterThan(0)
   await expect(speaker).toHaveText('Chris')
   expect(await host.requests()).toBe(1)

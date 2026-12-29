@@ -108,7 +108,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   }
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
-  if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
+  if (tabAudio) args.push('--mute-audio', '--auto-select-tab-capture-source-by-title=' + title)
   if (display && !evidence) args.push('--start-fullscreen')
   if (display && surface && !evidence) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
   const browser = await chromium.launch({channel, headless: false, args})
@@ -152,7 +152,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         shell.openExternal = async url => { Object.assign(globalThis, {tabPage: url}) }
       })
     }
-    if (evidence) {
+    if (display && surface && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
       // The first WebRTC connection can open a Windows network prompt. The
       // test runner dismisses it before sharing.
       const {execFileSync} = await import('node:child_process')
@@ -316,10 +316,10 @@ async function checkMedia(page: Page) {
       return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
     }, evidence || crossVM)
     if (marker === 'green' || marker === 'magenta') markers.add(marker)
-    else if (samples.size < 5) samples.add(marker)
+    else if (marker && samples.size < 5) samples.add(marker)
     return markers.size
   }, {timeout, message: 'Expected both changing browser colors in decoded video'}).toBe(2)
-    .finally(() => { if (surface) console.log('Viewer samples', [...markers], [...samples]) })
+    .finally(() => { if (surface) console.log('::notice::Viewer colors ' + [...markers].join(',') + ' other pixels ' + [...samples].join(' / ')) })
     .then(() => console.log('Decoded both browser colors'))
   const peaks = {microphone: 0, browser: 0, leakage: 0}
   let matches = 0
