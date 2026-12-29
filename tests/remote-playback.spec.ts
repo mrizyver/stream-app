@@ -599,8 +599,10 @@ async function floatPresenter(client: ElectronApplication, minimize = false) {
   await client.evaluate(({BrowserWindow}, minimize) => {
     const main = BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().endsWith('?pip=1'))!
     main.isFocused = () => false
-    if (minimize) main.minimize()
-    else main.emit('blur')
+    // Xvfb has no window manager to deliver native minimize events. Exercise
+    // the same Electron handler there, as for the synthetic blur above.
+    if (minimize && process.platform !== 'linux') main.minimize()
+    else main.emit(minimize ? 'minimize' : 'blur')
   }, minimize)
   await expect.poll(() => pipWindows(client).length).toBe(1)
   const pip = pipWindows(client)[0]

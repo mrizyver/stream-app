@@ -172,15 +172,23 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
       execFileSync('pwsh', ['-NoProfile', '-File', 'tests/windows-display.ps1', '-Dismiss'])
     }
     await micOn(page)
+    // The OS supplies localized names and may label even a single display
+    // "Screen 1". Resolve the display by its id, then use its accessible name.
+    let label = title
     if (surface) {
-      const sources = await page.evaluate(() => window.desktop.screens())
-      console.log('Available surfaces', sources.map(item => item.id.split(':')[0]))
-      if (display) expect(sources.some(item => item.id.startsWith('screen:'))).toBe(true)
+      const sources = await page.evaluate(async () => (await window.desktop.screens())
+        .map(({id, label}) => ({kind: id.split(':')[0], label})))
+      console.log('Available surfaces', sources.map(item => item.kind))
+      if (display) {
+        const screens = sources.filter(item => item.kind === 'screen')
+        expect(screens, 'Expected one virtual test display').toHaveLength(1)
+        label = screens[0].label
+      }
     }
     await button(page, 'Share screen').click()
-    const radio = monitor ? page.getByRole('radio', {name: 'Entire screen', exact: true}) :
-      display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
-      page.getByRole('radio', {name: title})
+    const radio = display && !surface
+      ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first()
+      : page.getByRole('radio', {name: label, exact: true})
     await expect(radio).toBeVisible({timeout})
     if (evidence) await shot(page, '01-picker')
     await radio.check()

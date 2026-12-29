@@ -86,6 +86,9 @@ jobs:
             apps/web/test-results/**/*.png
           retention-days: 3
           if-no-files-found: ignore
+      - name: Silent hosted room smoke test
+        if: runner.os == 'Linux' && !cancelled()
+        run: xvfb-run -a node tests/remote-call.mjs
       - name: Check the Pages proxy and isolated HTTPS room
         if: runner.os == 'Linux' && !cancelled()
         working-directory: apps/web

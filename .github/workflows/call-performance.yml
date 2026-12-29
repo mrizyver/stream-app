@@ -2,6 +2,12 @@ name: Call performance and recovery
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Runner for the sustained call
+        type: choice
+        options: [both, macos-15, windows-11-arm]
+        default: both
   push:
     branches: [call-performance, call-recovery-checks, call-freeze-checks, call-freeze-soak, call-macos-soak]
 
@@ -13,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.ref_name == 'call-macos-soak' && '["macos-15"]' || '["macos-15","windows-11-arm"]') }}
+        os: ${{ fromJSON(inputs.target == 'windows-11-arm' && '["windows-11-arm"]' || (inputs.target == 'macos-15' || github.ref_name == 'call-macos-soak') && '["macos-15"]' || '["macos-15","windows-11-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:

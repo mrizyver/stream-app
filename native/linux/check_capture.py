@@ -80,6 +80,15 @@ def check(path, expected, optional=()):
             raise RuntimeError("Unselected audio exceeds the -60 dB threshold")
 
 
+def active_taps():
+    # PipeWire's short port names vary across releases. Inspect the active
+    # graph by node identity instead of matching the output of pw-link.
+    graph = json.loads(subprocess.check_output(["pw-dump"]))
+    nodes = [entry["info"] for entry in graph if entry["type"] == "PipeWire:Interface:Node"]
+    return sum(node["props"].get("node.name") == "desktop-call-capture" and
+               node["state"] == "running" for node in nodes)
+
+
 def run():
     with ExitStack() as stack:
         folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -89,9 +98,6 @@ def run():
                           XDG_CONFIG_HOME=str(folder))
         start(stack, ["pipewire"])
         wait_for(lambda: (folder / "pipewire-0").is_socket())
-        # Match the 10 ms output timer to the isolated graph. A 1024-frame
-        # default quantum otherwise inserts silence between adjacent buffers.
-        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", "480"], check=True)
         start(stack, ["wireplumber", "--profile", "policy"])
         wait_for(lambda: b"default" in subprocess.check_output(["pw-cli", "ls", "Metadata"]))
         subprocess.run(["pw-cli", "create-node", "adapter",
@@ -106,17 +112,23 @@ def run():
                          if row["label"] == "Player"), None)
 
         serial = wait_for(find_player)
+        wait_for(lambda: subprocess.check_output(["pw-link", "-l"]).count(b"roomtone-test") >= 2)
         for target in (serial, "system"):
             path = folder / f"{target}.pcm"
             with path.open("wb") as stream:
                 capture = start(stack, [HELPER, "capture", target, str(call.pid)], stdout=stream)
             # The system tap emits silence before WirePlumber links the player.
-            wait_for(lambda: b"desktop-call-capture" in subprocess.check_output(["pw-link", "-l"]))
+            try:
+                wait_for(lambda: active_taps() == 1)
+            except TimeoutError:
+                print("Capture status", capture.poll(), "player", player.poll(), "call", call.poll())
+                print(subprocess.check_output(["pw-link", "-l"], text=True))
+                raise
             wait_for(lambda: path.stat().st_size >= RATE * 2)
             check(path, (440,))
             if target == "system":
                 play(stack, folder, 660, "Second")
-                wait_for(lambda: subprocess.check_output(["pw-link", "-l"]).count(b"desktop-call-capture") >= 4)
+                wait_for(lambda: active_taps() == 2)
                 check(path, (440,), (660,))
                 check(path, (440, 660))
                 capture.terminate()
