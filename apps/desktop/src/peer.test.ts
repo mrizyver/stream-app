@@ -102,6 +102,39 @@ it('retries ICE once, then rebuilds a failed transport without repeating errors'
   } finally { peer.close() }
 })
 
+it('restarts a connected but stalled media path once and ignores an idle video alone', async () => {
+  const {peer, restart, report} = recoveryPeer()
+  const pc = peer.connection
+  const audio = {track: {kind: 'audio', readyState: 'live'}}
+  pc.ontrack?.({receiver: audio, track: audio.track, transceiver: {mid: '2'}} as unknown as RTCTrackEvent)
+  peer.signal({sources: [
+    {mid: '1', name: encodeSource({kind: 'camera', id: 'camera', label: 'Camera'}), muted: false},
+    {mid: '2', name: encodeSource({kind: 'mic', id: 'mic', label: 'Mic'}), muted: false},
+  ]})
+  const sound = {id: 'audio', type: 'inbound-rtp', kind: 'audio', mid: '2', bytesReceived: 100}
+  vi.spyOn(pc, 'getStats').mockImplementation(async () => new Map([
+    ['video', {...report, timestamp: performance.now()}], ['audio', {...sound, timestamp: performance.now()}],
+  ]) as RTCStatsReport)
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    for (let i = 0; i < 3; i++) {
+      sound.bytesReceived += 100
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(restart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restart).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(restart).toHaveBeenCalledOnce()
+    report.bytesReceived += 100
+    sound.bytesReceived += 100
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restart).toHaveBeenCalledOnce()
+  } finally { peer.close() }
+})
+
 it('logs the first new decoded frame after reconnect and coalesces repeated freezes', async () => {
   const {peer, change, report, log, rebuild} = recoveryPeer()
   try {

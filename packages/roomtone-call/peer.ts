@@ -82,6 +82,7 @@ export class Peer {
   private lastMetadata = ''
   private disconnectedAt = 0
   private restarts = 0
+  private lastMediaRestart = -Infinity
   plan: VideoPlan = {camera: 0, share: 0, fps: 0}
 
   constructor(readonly person: Participant, private polite: boolean, local: boolean,
@@ -560,6 +561,8 @@ export class Peer {
   private diagnose(stats: RTCStatsReport) {
     const next = new Map<string, InboundSample>()
     let encoderOverrun = false
+    let stalledAudio = false
+    let stalledVideo = false
     stats.forEach(report => {
       if (report.type === 'outbound-rtp' && report.kind === 'video' && this.diagnoseEncoder(stats, report)) {
         encoderOverrun = true
@@ -590,6 +593,10 @@ export class Peer {
       const kind = entry.source.kind
       // Only flag a previously flowing, active track after three unchanged samples.
       const unchanged = previous && bytes > 0 && bytes === previous.bytes ? previous.unchanged + 1 : 0
+      if (unchanged >= 2 && previous && report.timestamp > previous.timestamp) {
+        if (entry.track.kind === 'audio') stalledAudio = true
+        else stalledVideo = true
+      }
       if (unchanged === 3) this.event(kind + ' stalled', kind + ' inbound RTP unchanged for three samples' + this.link)
       if (previous && previous.unchanged >= 3 && bytes > previous.bytes) {
         this.event(kind + ' resumed', kind + ' inbound RTP resumed')
@@ -605,6 +612,16 @@ export class Peer {
       next.set(report.id, {bytes, frames, freezes, freezeMs, unchanged, timestamp: report.timestamp})
     })
     this.inbound = next
+    // A connected ICE pair can stop delivering media. Require previously
+    // flowing audio and video to stall together for two complete intervals.
+    // A static screen, muted input or short dropout must not renegotiate.
+    if (stalledAudio && stalledVideo && next.size === [...this.incoming.values()].filter(item => !item.muted).length &&
+        [...next.values()].every(item => item.unchanged >= 2) && this.healthy &&
+        performance.now() - this.lastMediaRestart >= 30000) {
+      this.lastMediaRestart = performance.now()
+      this.log('all inbound media stalled while connected, requesting ICE restart' + this.link)
+      this.connection.restartIce()
+    }
     return encoderOverrun
   }
 
