@@ -1,8 +1,8 @@
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'ARM64' -or
+    $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -notin @('ARM64', 'X64') -or
     (Get-CimInstance Win32_ComputerSystem).Model -notmatch 'Virtual Machine|Virtual Platform|KVM|VMware|VirtualBox') {
-    throw 'The audio fixture requires a disposable Windows ARM64 GitHub runner.'
+    throw 'The audio fixture requires a disposable Windows GitHub runner.'
 }
 if (@(Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue).Count) {
     throw 'Expected an empty audio device list before installing the test cable.'

@@ -1,5 +1,6 @@
 import {afterEach, expect, it, vi} from 'vitest'
 import {Peer, type Publication} from './peer'
+import {Mesh} from './mesh'
 import {defaultVideoSettings} from './quality'
 import {encodeSource} from './contracts'
 
@@ -8,7 +9,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function recoveryPeer(browserPlayback = false) {
+function recoveryPeer() {
   vi.useFakeTimers()
   const log = vi.fn()
   vi.stubGlobal('window', {desktop: {logEvent: log}})
@@ -42,7 +43,7 @@ function recoveryPeer(browserPlayback = false) {
     close() {}
   })
   const peer = new Peer({identity: 'one', name: 'Alex'}, true, true, () => defaultVideoSettings,
-    vi.fn(), vi.fn(), fail, rebuild, undefined, undefined, browserPlayback)
+    vi.fn(), vi.fn(), fail, rebuild)
   const pc = peer.connection
   const change = (state: RTCPeerConnectionState) => {
     Object.defineProperty(pc, 'connectionState', {value: state, configurable: true})
@@ -53,8 +54,35 @@ function recoveryPeer(browserPlayback = false) {
   return {peer, change, restart, rebuild, fail, report, log, source, encoder, sender, screen}
 }
 
-it.each([true, false])('releases excess paired delay only for browser playback (browser=$0)', async browser => {
-  const {peer} = recoveryPeer(browser)
+it.each(['detached', 'timeout', 'closed'])('releases a shared camera once after %s', async mode => {
+  vi.useFakeTimers()
+  const mesh = new Mesh({identity: 'self', token: 'test', url: 'ws://localhost'},
+    () => [], () => defaultVideoSettings, vi.fn(), vi.fn(), vi.fn())
+  const stop = vi.fn()
+  const track = {kind: 'video', enabled: true, readyState: 'live'} as MediaStreamTrack
+  const camera = {source: {id: 'camera', kind: 'camera', label: 'Camera'}, track, muted: false} as const
+  let detach!: () => void
+  const pending = new Promise<void>(resolve => { detach = resolve })
+  const remove = vi.fn(() => pending)
+  for (const id of ['one', 'two']) mesh.peers.set(id, {remove, close: vi.fn()} as unknown as Peer)
+  try {
+    mesh.removePublication(camera, stop)
+    expect(track.enabled).toBe(false)
+    expect(remove).toHaveBeenCalledTimes(2)
+    expect(stop).not.toHaveBeenCalled()
+    if (mode === 'closed') mesh.close()
+    if (mode === 'timeout') await vi.advanceTimersByTimeAsync(250)
+    if (mode === 'detached') detach()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(stop).toHaveBeenCalledOnce()
+    detach()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(stop).toHaveBeenCalledOnce()
+  } finally { mesh.close() }
+})
+
+it('releases excess paired delay when video no longer leads audio', async () => {
+  const {peer} = recoveryPeer()
   const pc = peer.connection
   const video = {track: {kind: 'video', readyState: 'live'}, jitterBufferTarget: 0}
   const audio = {track: {kind: 'audio', readyState: 'live'}}
@@ -69,18 +97,44 @@ it.each([true, false])('releases excess paired delay only for browser playback (
     {mid: '5', name: encodeSource({kind: 'system', id: 'sound', pair: 'film', label: 'Sound'}), muted: false},
   ]})
   let drift = 80
+  let audioDelay = 0
+  let videoDelay = 0
+  let emitted = 0
   vi.spyOn(pc, 'getStats').mockImplementation(async () => new Map([
-    ['video', {type: 'inbound-rtp', mid: '4', estimatedPlayoutTimestamp: 1000 + drift}],
-    ['audio', {type: 'inbound-rtp', mid: '5', estimatedPlayoutTimestamp: 1000}],
+    ['video', {id: 'video', type: 'inbound-rtp', mid: '4', estimatedPlayoutTimestamp: 1000 + drift,
+      jitterBufferDelay: videoDelay, jitterBufferEmittedCount: emitted}],
+    ['audio', {id: 'audio', type: 'inbound-rtp', mid: '5', estimatedPlayoutTimestamp: 1000,
+      jitterBufferDelay: audioDelay, jitterBufferEmittedCount: emitted}],
   ]) as RTCStatsReport)
   try {
     await vi.advanceTimersByTimeAsync(4000)
     expect(video.jitterBufferTarget).toBe(88)
     drift = -12
     await vi.advanceTimersByTimeAsync(2000)
-    expect(video.jitterBufferTarget).toBe(browser ? 78 : 88)
+    expect(video.jitterBufferTarget).toBe(78)
     await vi.advanceTimersByTimeAsync(8000)
-    expect(video.jitterBufferTarget).toBe(browser ? 48 : 88)
+    expect(video.jitterBufferTarget).toBe(48)
+    // The timestamp alone would reduce the delay, even though the audio
+    // jitter buffer has started holding an extra 100 ms of sound.
+    drift = -100
+    emitted += 100
+    audioDelay += 15
+    videoDelay += 5
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(video.jitterBufferTarget).toBe(83)
+    // Equal buffers must converge to the baseline, not grow on each tick.
+    for (let i = 0; i < 6; i++) {
+      emitted += 100
+      audioDelay += 10
+      videoDelay += 10
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(video.jitterBufferTarget).toBe(48)
+    emitted += 100
+    audioDelay += 5
+    videoDelay += 20
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(video.jitterBufferTarget).toBe(13)
   } finally { peer.close() }
 })
 
@@ -99,6 +153,39 @@ it('retries ICE once, then rebuilds a failed transport without repeating errors'
     await vi.advanceTimersByTimeAsync(30000)
     expect(rebuild).toHaveBeenCalledOnce()
     expect(fail).not.toHaveBeenCalled()
+  } finally { peer.close() }
+})
+
+it('restarts a connected but stalled media path once and ignores an idle video alone', async () => {
+  const {peer, restart, report} = recoveryPeer()
+  const pc = peer.connection
+  const audio = {track: {kind: 'audio', readyState: 'live'}}
+  pc.ontrack?.({receiver: audio, track: audio.track, transceiver: {mid: '2'}} as unknown as RTCTrackEvent)
+  peer.signal({sources: [
+    {mid: '1', name: encodeSource({kind: 'camera', id: 'camera', label: 'Camera'}), muted: false},
+    {mid: '2', name: encodeSource({kind: 'mic', id: 'mic', label: 'Mic'}), muted: false},
+  ]})
+  const sound = {id: 'audio', type: 'inbound-rtp', kind: 'audio', mid: '2', bytesReceived: 100}
+  vi.spyOn(pc, 'getStats').mockImplementation(async () => new Map([
+    ['video', {...report, timestamp: performance.now()}], ['audio', {...sound, timestamp: performance.now()}],
+  ]) as RTCStatsReport)
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    for (let i = 0; i < 3; i++) {
+      sound.bytesReceived += 100
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(restart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restart).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restart).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(restart).toHaveBeenCalledOnce()
+    report.bytesReceived += 100
+    sound.bytesReceived += 100
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(restart).toHaveBeenCalledOnce()
   } finally { peer.close() }
 })
 
@@ -174,6 +261,25 @@ it('responds to sustained slow encoding when Chrome reports no CPU limit', async
   } finally { peer.close() }
 })
 
+it('detects an overloaded encoder even when slow input leaves no frames to drop', async () => {
+  const {peer, source, encoder} = recoveryPeer()
+  try {
+    await peer.publish({source: {id: 'share', kind: 'share', label: 'Film'}, muted: false,
+      track: {kind: 'video', enabled: true, getSettings: () => ({height: 1080})} as MediaStreamTrack})
+    encoder.mid = '3'
+    await vi.advanceTimersByTimeAsync(2000)
+    for (let i = 0; i < 2; i++) {
+      source.frames += 26
+      encoder.framesEncoded += 26
+      encoder.framesSent += 26
+      encoder.totalEncodeTime += 1.2
+      encoder.timestamp += 2000
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(peer.plan).toEqual({camera: 0, share: 720, fps: 15})
+  } finally { peer.close() }
+})
+
 it('reduces camera work before reducing a presentation under sustained encoder pressure', async () => {
   const {peer, source, encoder, sender, screen} = recoveryPeer()
   try {
@@ -232,13 +338,14 @@ it('reduces a moving presentation after recurring input dips without stopping ei
 })
 
 it.each([
-  {filmTab: true, preference: 'maintain-framerate', maximum: 3_000_000},
-  {filmTab: undefined, preference: 'maintain-resolution', maximum: 5_000_000},
-])('isolates automatic film sender settings from desktop and manual sharing (filmTab=$filmTab)', async ({
-  filmTab, preference, maximum,
+  {filmTab: true, contentHint: '', preference: 'maintain-framerate', maximum: 3_000_000},
+  {filmTab: undefined, contentHint: 'motion', preference: 'maintain-framerate', maximum: 3_000_000},
+  {filmTab: undefined, contentHint: 'detail', preference: 'maintain-resolution', maximum: 5_000_000},
+])('prioritizes moving shares in automatic mode (filmTab=$filmTab, hint=$contentHint)', async ({
+  filmTab, contentHint, preference, maximum,
 }) => {
   const {peer, screen} = recoveryPeer()
-  const track = {kind: 'video', enabled: true, getSettings: () => ({height: 1080})} as MediaStreamTrack
+  const track = {kind: 'video', enabled: true, contentHint, getSettings: () => ({height: 1080})} as MediaStreamTrack
   const expectSender = (degradationPreference: string, maxBitrate: number) => {
     expect(screen.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
       degradationPreference,

@@ -20,10 +20,16 @@ export function SpeakerPip({name, children, preferences, close}: {
 
   useLayoutEffect(() => {
     const parent = stage()
-    const observer = new ResizeObserver(() => setBox(previous => previous && fit(parent, previous)))
+    // Fit the saved position to the current viewport, including the final
+    // size after a fullscreen transition. Never persist an intermediate fit.
+    const observer = new ResizeObserver(() => {
+      if (preferences.speakerPip && parent.clientWidth && parent.clientHeight) {
+        setBox(fit(parent, preferences.speakerPip))
+      }
+    })
     observer.observe(parent)
     return () => observer.disconnect()
-  }, [])
+  }, [preferences])
 
   function position() {
     const parent = stage()

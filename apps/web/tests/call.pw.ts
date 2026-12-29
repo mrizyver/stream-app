@@ -155,6 +155,12 @@ test('a failed first host connection closes the unused room and allows a fresh r
 for (const engine of ['webkit', 'firefox'] as const) {
   test(engine + ' host can watch a Chrome presentation and explain viewer limitations without capture', async ({client}) => {
     const host = await client(engine)
+    // Playwright's Windows WebKit port ships without Web Audio. Report that
+    // missing runtime capability explicitly instead of timing out on Join.
+    if (engine === 'webkit' && process.platform === 'win32') {
+      test.skip(!await host.evaluate(() => typeof AudioContext === 'function'),
+        'Windows WebKit lacks AudioContext. The same test runs on macOS and Linux.')
+    }
     const presenter = await client()
     await join(host, 'Viewer')
     await join(presenter, 'Presenter', await copyInvitation(host))
@@ -175,7 +181,19 @@ for (const engine of ['webkit', 'firefox'] as const) {
     expect((await captureState(host)).playbackMessages).toBe(0)
     await expect.poll(() => film(host).locator('video').evaluate(video => (video as HTMLVideoElement).videoWidth), {timeout: 15000})
       .toBeGreaterThan(0)
+    const retry = button(host, 'Start audio')
+    if (await retry.isVisible()) await retry.click()
     await expect.poll(async () => (await levels(host)).film, {timeout: 15000}).toBeGreaterThan(0.06)
+      .catch(async error => {
+        console.log(engine, 'audio state', await host.evaluate(() => {
+          const app = (window as unknown as TestWindow).roomtoneTest
+          const row = app.probe().find(item => item.kind === 'system')
+          return {context: row?.meter.context.state, rate: row?.meter.context.sampleRate,
+            clock: row?.meter.context.currentTime, volume: row?.volume, muted: row?.muted,
+            tracks: app.probe().map(item => item.kind)}
+        }))
+        throw error
+      })
     await button(host, 'Stream audio for Presenter').click()
     await host.getByLabel('Stream sound volume').fill('30')
     await expect.poll(async () => (await levels(host)).volume).toBe(0.3)

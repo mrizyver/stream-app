@@ -66,6 +66,7 @@ export class Peer {
   private readonly streams = new Map<string, MediaStream>()
   private readonly received = new Map<string, RTCRtpReceiver>()
   private readonly delays = new Map<RTCRtpReceiver, number>()
+  private buffers = new Map<string, {emitted: number; delay: number}>()
   private readonly pendingIce: RTCIceCandidateInit[] = []
   private metadata: Metadata[] = []
   private operations = Promise.resolve()
@@ -82,13 +83,14 @@ export class Peer {
   private lastMetadata = ''
   private disconnectedAt = 0
   private restarts = 0
+  private lastMediaRestart = -Infinity
   plan: VideoPlan = {camera: 0, share: 0, fps: 0}
 
   constructor(readonly person: Participant, private polite: boolean, local: boolean,
               private settings: () => VideoSettings, private send: (signal: Signal) => void,
               private changed: () => void, private fail: (error: unknown) => void,
               private rebuild?: () => void, public recoveryStart?: number,
-              private reportConnection?: (detail: string) => void, private browserPlayback = false) {
+              private reportConnection?: (detail: string) => void) {
     this.connection = new RTCPeerConnection({
       iceServers: local ? [] : [{urls: 'stun:stun.cloudflare.com:3478'}],
       bundlePolicy: 'max-bundle',
@@ -297,7 +299,7 @@ export class Peer {
         other.source.pair && other.source.pair === entry.source.pair)
       // The audio worklet and local mixer add latency beyond RTP playout.
       // Keep paired tracks on the same MediaStream and compensate only video.
-      if (!paired || !this.delays.has(entry.receiver)) this.setDelay(entry.receiver, paired ? 48 : 0)
+      if (paired !== this.delays.has(entry.receiver)) this.setDelay(entry.receiver, paired ? 48 : 0)
     }
     this.changed()
   }
@@ -313,33 +315,52 @@ export class Peer {
 
   private align(stats: RTCStatsReport) {
     const timestamps = new Map<string, number>()
+    const buffers = new Map<string, {emitted: number; delay: number}>()
+    const recent = new Map<string, number>()
     stats.forEach(report => {
-      if (report.type === 'inbound-rtp' && report.estimatedPlayoutTimestamp > 0) {
-        timestamps.set(report.mid, report.estimatedPlayoutTimestamp)
+      if (report.type !== 'inbound-rtp') return
+      if (report.estimatedPlayoutTimestamp > 0) timestamps.set(report.mid, report.estimatedPlayoutTimestamp)
+      const {mid, jitterBufferDelay: delay, jitterBufferEmittedCount: emitted} = report
+      if (!Number.isFinite(delay) || !Number.isFinite(emitted)) return
+      const previous = this.buffers.get(report.id)
+      buffers.set(report.id, {emitted, delay})
+      if (previous && emitted > previous.emitted && delay >= previous.delay) {
+        recent.set(mid, (delay - previous.delay) * 1000 / (emitted - previous.emitted))
       }
     })
-    const time = (entry: RemoteSource) => {
-      const mid = this.connection.getTransceivers().find(item => item.receiver === entry.receiver)?.mid
-      return mid ? timestamps.get(mid) : undefined
-    }
+    this.buffers = buffers
+    const slots = this.connection.getTransceivers()
+    const mid = (entry: RemoteSource) => slots.find(item => item.receiver === entry.receiver)?.mid ?? ''
     for (const video of this.incoming.values()) {
       const delay = this.delays.get(video.receiver)
       if (!delay || video.muted) continue
       const audio = [...this.incoming.values()].find(item => ['app', 'system'].includes(item.source.kind) &&
         !item.muted && item.source.pair === video.source.pair)
       if (!audio) continue
-      const sound = time(audio)
-      const picture = time(video)
+      const sound = timestamps.get(mid(audio))
+      const picture = timestamps.get(mid(video))
+      const audioBuffer = recent.get(mid(audio))
+      const videoBuffer = recent.get(mid(video))
+      // A paired stream can increase both buffers together. The mixer
+      // allowance is a baseline, not a new delay to add every two seconds.
+      // Set an absolute target from recent differential buffering, releasing
+      // excess delay on a recovered link even if both clocks are still late.
+      if (audioBuffer !== undefined && videoBuffer !== undefined) {
+        const target = Math.max(12, Math.min(160, 48 + audioBuffer - videoBuffer))
+        if (Math.abs(target - delay) > 15) {
+          const correction = Math.max(-35, Math.min(35, target - delay))
+          this.setDelay(video.receiver, Math.round(delay + correction))
+        }
+        continue
+      }
+      // Older receivers can expose only the estimated playout timestamps.
       if (!sound || !picture) continue
-      // Both RTP clocks refer to the same media timeline. Correct slowly
-      // to avoid chasing individual frame intervals or abrupt network jitter.
       const drift = picture - sound
       if (Math.abs(drift) > 500) continue
-      // Browser film playback can retain a large requested delay after
-      // congestion subsides. Release that excess while the video clock
-      // trails audio, without chasing small offsets at the normal target.
+      // Both clients can retain a large requested delay after a slow path
+      // recovers. Release excess delay once video is no longer ahead.
       if (Math.abs(drift) < 35) {
-        if (this.browserPlayback && delay > 48 && drift < 0) {
+        if (delay > 48 && drift < 0) {
           this.setDelay(video.receiver, Math.max(48, delay - 10))
         }
         continue
@@ -347,6 +368,10 @@ export class Peer {
       const correction = Math.max(-20, Math.min(20, drift / 2))
       this.setDelay(video.receiver, Math.max(12, Math.min(160, delay + correction)))
     }
+  }
+
+  private motion(entry: Publication) {
+    return entry.source.kind === 'share' && (entry.filmTab || entry.track.contentHint === 'motion')
   }
 
   private group(entry: Publication) {
@@ -406,18 +431,17 @@ export class Peer {
     this.senders.delete(entry)
     this.restartedEncoders.delete(sender)
     if (sender === this.devices.camera || sender === this.devices.mic) {
-      void this.queue(async () => {
+      return this.queue(async () => {
         await sender.replaceTrack(null)
         await this.applyPlan()
       })
-      return
     }
     this.connection.removeTrack(sender)
     const group = this.group(entry)
     const stream = this.streams.get(group)
     stream?.removeTrack(entry.track)
     if (!stream?.getTracks().length) this.streams.delete(group)
-    void this.refresh()
+    return this.refresh()
   }
 
   refresh() {
@@ -469,7 +493,7 @@ export class Peer {
       // accumulating packets. A smaller frame alone can still burst at
       // the previous rate when the available uplink falls abruptly.
       const adaptiveScreen = screen && settings.adaptive && this.override === null
-      const motion = adaptiveScreen && entry.filmTab
+      const motion = adaptiveScreen && this.motion(entry)
       // Keep the film budget proportional to frame rate. A fixed ceiling
       // at 24 fps would allow larger bursts precisely when the link is slower.
       if (motion && height === 1080) maximum = Math.min(3_000_000, Math.round(maximum * .6))
@@ -502,7 +526,7 @@ export class Peer {
         quality + (paused ? ' paused' : restored ? ' active' : '') + this.link)
     }
     this.plan = plan
-    if (!settings.adaptive || this.override !== null || plan.share < 720 || !entries.some(entry => entry.filmTab)) {
+    if (!settings.adaptive || this.override !== null || plan.share < 720 || !entries.some(entry => this.motion(entry))) {
       clearTimeout(this.filmCheck)
       this.filmCheck = undefined
     } else if (!this.filmCheck) {
@@ -518,7 +542,7 @@ export class Peer {
   }
 
   // A sudden loss of uplink can fill the packet queue before the regular
-  // two-second sample. Check only active high-resolution browser films.
+  // two-second sample. Check high-resolution tab and desktop motion shares.
   // Leave recovery, CPU checks and playback alignment on their normal clock.
   private watchFilm(previous?: RTCOutboundRtpStreamStats) {
     const timer = setTimeout(() => this.queue(async () => {
@@ -526,7 +550,7 @@ export class Peer {
       let video: RTCOutboundRtpStreamStats | undefined
       if (this.connection.connectionState === 'connected') {
         const stats = await this.connection.getStats()
-        const film = [...this.senders].find(([entry]) => entry.filmTab)
+        const film = [...this.senders].find(([entry]) => this.motion(entry))
         const mid = this.connection.getTransceivers().find(item => item.sender === film?.[1])?.mid
         const reports = [...stats.values()]
         const transport = reports.find(item => item.type === 'transport' && item.selectedCandidatePairId)
@@ -557,6 +581,8 @@ export class Peer {
   private diagnose(stats: RTCStatsReport) {
     const next = new Map<string, InboundSample>()
     let encoderOverrun = false
+    let stalledAudio = false
+    let stalledVideo = false
     stats.forEach(report => {
       if (report.type === 'outbound-rtp' && report.kind === 'video' && this.diagnoseEncoder(stats, report)) {
         encoderOverrun = true
@@ -587,6 +613,10 @@ export class Peer {
       const kind = entry.source.kind
       // Only flag a previously flowing, active track after three unchanged samples.
       const unchanged = previous && bytes > 0 && bytes === previous.bytes ? previous.unchanged + 1 : 0
+      if (unchanged >= 2 && previous && report.timestamp > previous.timestamp) {
+        if (entry.track.kind === 'audio') stalledAudio = true
+        else stalledVideo = true
+      }
       if (unchanged === 3) this.event(kind + ' stalled', kind + ' inbound RTP unchanged for three samples' + this.link)
       if (previous && previous.unchanged >= 3 && bytes > previous.bytes) {
         this.event(kind + ' resumed', kind + ' inbound RTP resumed')
@@ -602,6 +632,16 @@ export class Peer {
       next.set(report.id, {bytes, frames, freezes, freezeMs, unchanged, timestamp: report.timestamp})
     })
     this.inbound = next
+    // A connected ICE pair can stop delivering media. Require previously
+    // flowing audio and video to stall together for two complete intervals.
+    // A static screen, muted input or short dropout must not renegotiate.
+    if (stalledAudio && stalledVideo && next.size === [...this.incoming.values()].filter(item => !item.muted).length &&
+        [...next.values()].every(item => item.unchanged >= 2) && this.healthy &&
+        performance.now() - this.lastMediaRestart >= 30000) {
+      this.lastMediaRestart = performance.now()
+      this.log('all inbound media stalled while connected, requesting ICE restart' + this.link)
+      this.connection.restartIce()
+    }
     return encoderOverrun
   }
 
@@ -654,18 +694,24 @@ export class Peer {
       // for transmission. Reduce the workload before receiver playback stalls.
       this.screenLoad = screenLoad(this.screenLoad, fraction, queueMs)
     }
-    if (expected < 10 || sent >= expected * .7) return
+    if (expected < 10) return
+    const mean = Math.round(1000 * (sample.time - previous.time) / Math.max(1, encoded))
+    // On a busy renderer the capture clock itself slows. An encoder can
+    // process every supplied frame and still exceed the requested budget.
+    // Require motion and actual encoding pressure before reducing quality.
+    const overloaded = encoded > 0 && mean * fps >= 800 &&
+      (encoded < expected * .7 || (screen && sent < elapsed * fps * .7)) &&
+      report.qualityLimitationReason !== 'bandwidth'
+    if (sent >= expected * .7 && !overloaded) return
     const codec = stats.get(report.codecId ?? '')?.mimeType
     const name = ['video/H264', 'video/VP8', 'video/VP9', 'video/AV1'].includes(codec) ? codec : 'unknown'
-    const mean = Math.round(1000 * (sample.time - previous.time) / Math.max(1, encoded))
     this.event('encoder ' + report.mid, 'video sender ' + name + ' captured=' + captured +
       ' encoded=' + encoded + ' sent=' + sent + ' elapsedMs=' + Math.round(elapsed * 1000) +
       ' encodeMs=' + mean + this.link)
     // Chromium can report "none" during severe frame loss. Treat slow
     // encoding as CPU pressure only when input is moving and the encoder
     // itself misses its frame budget, excluding pacing and network delays.
-    return encoded < expected * .7 && mean * fps >= 800 &&
-      report.qualityLimitationReason !== 'bandwidth'
+    return overloaded
   }
 
   private async sample() {
@@ -726,7 +772,7 @@ export class Peer {
     this.bandwidth = updateBandwidth(this.bandwidth, this.effectiveSettings(this.settings()),
       entries.some(entry => entry.source.kind === 'share'), entries.some(entry => entry.source.kind === 'camera'),
       entries.filter(entry => entry.track.kind === 'audio').length, available ?? NaN, limited, this.load.reduced,
-      entries.some(entry => entry.filmTab))
+      entries.some(entry => this.motion(entry)))
     if (previous !== this.bandwidth.estimate) await this.applyPlan()
   }
 
@@ -736,6 +782,7 @@ export class Peer {
     clearTimeout(this.filmCheck)
     clearTimeout(this.frameCheck)
     this.connection.close()
+    this.buffers.clear()
     this.encoders.clear()
     this.stalledEncoders.clear()
     this.restartedEncoders.clear()

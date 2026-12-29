@@ -17,6 +17,9 @@ const crossVM = process.env.ROOMTONE_CROSS_VM === '1' && process.env.GITHUB_ACTI
   process.env.RUNNER_ENVIRONMENT === 'github-hosted'
 const evidence = process.env.ROOMTONE_MONITOR_EVIDENCE === '1' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
 const shot = (page: Page, name: string) => page.screenshot({path: 'evidence/' + name + '.png', scale: 'css', timeout: 5000})
+// Two independently positioned windows prove that a display capture includes
+// more than the active window. The separate fullscreen-window case uses F11.
+const monitor = evidence || (surface === 'display' && !crossVM)
 const windowFullscreen = surface === 'window' && process.env.ROOMTONE_FULLSCREEN_WINDOW === '1'
 const button = (page: Page, name: string) => page.getByRole('button', {name, exact: true})
 const share = (page: Page) => page.locator('figure[data-kind=share] video')
@@ -109,8 +112,16 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
   const channel = process.env.ROOMTONE_BROWSER || 'chrome'
   const args = ['--disable-background-timer-throttling']
   if (tabAudio) args.push('--auto-select-tab-capture-source-by-title=' + title)
-  if (display && !evidence) args.push('--start-fullscreen')
-  if (display && surface && !evidence) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
+  if (display && !monitor) args.push('--start-fullscreen')
+  if (display && surface) args.push('--disable-gpu', '--disable-direct-composition', '--window-position=0,0')
+  if (surface && process.platform === 'win32') {
+    // Muting Chrome also mutes its captured tab. Only a verified virtual
+    // output on a disposable runner may render this synthetic signal.
+    const {execFileSync} = await import('node:child_process')
+    execFileSync(process.execPath, ['tests/windows-loopback.mjs', 'verify-output'], {
+      env: {...process.env, ROOMTONE_WINDOWS_LOOPBACK_TEST: '1'}, stdio: 'inherit',
+    })
+  }
   const browser = await chromium.launch({channel, headless: false, args})
   try {
     const context = await browser.newContext({viewport: display ? null : {width: 800, height: 450}})
@@ -118,7 +129,7 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
     await source.goto(pathToFileURL(resolve('tests/fixtures/share.html')).href + '#' + title)
     await expect(source).toHaveTitle(title)
     let side: Page | undefined
-    if (evidence) {
+    if (monitor) {
       const session = await context.newCDPSession(source)
       const {windowId} = await session.send('Browser.getWindowForTarget')
       const screen = await source.evaluate(() => ({width: window.screen.width, height: window.screen.height}))
@@ -135,10 +146,12 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         document.body.insertAdjacentHTML('afterbegin','<h2 style="font:36px sans-serif">First window</h2>')
       })
       console.log('Expected monitor layout', screen)
-      await shot(source, '03-first-window')
-      await shot(side, '04-second-window')
+      if (evidence) {
+        await shot(source, '03-first-window')
+        await shot(side, '04-second-window')
+      }
     }
-    if ((display && surface && !evidence) || windowFullscreen) {
+    if ((display && surface && !monitor) || windowFullscreen) {
       await source.evaluate(() => {
         document.querySelector('button')!.addEventListener('click', () => {
           void document.documentElement.requestFullscreen()
@@ -152,23 +165,25 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
         shell.openExternal = async url => { Object.assign(globalThis, {tabPage: url}) }
       })
     }
-    if (evidence) {
+    if (display && surface && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
       // The first WebRTC connection can open a Windows network prompt. The
       // test runner dismisses it before sharing.
       const {execFileSync} = await import('node:child_process')
       execFileSync('pwsh', ['-NoProfile', '-File', 'tests/windows-display.ps1', '-Dismiss'])
     }
     await micOn(page)
-    if (surface) {
-      const sources = await page.evaluate(() => window.desktop.screens())
-      console.log('Available surfaces', sources.map(item => item.id.split(':')[0]))
-      if (display) expect(sources.some(item => item.id.startsWith('screen:'))).toBe(true)
-    }
+    // The test picker exposes only the uniquely named browser and the
+    // display. Use the actual picker result: a second enumeration can cancel
+    // a pending request, and the OS can rename the screen between requests.
     await button(page, 'Share screen').click()
-    const radio = evidence ? page.getByRole('radio', {name: 'Entire screen', exact: true}) :
-      display ? page.locator('.share-grid label').filter({hasNotText: title}).getByRole('radio').first() :
-      page.getByRole('radio', {name: title})
-    await expect(radio).toBeVisible({timeout})
+    const picker = page.getByRole('dialog', {name: 'Share screen'})
+    await expect(picker).toBeVisible({timeout})
+    const radio = display
+      ? picker.locator('label').filter({hasNotText: title}).getByRole('radio')
+      : picker.getByRole('radio', {name: title, exact: true})
+    await expect(radio).toHaveCount(1, {timeout})
+    await expect(radio).toBeVisible()
+    console.log('Picker ready', display ? 'display' : 'window')
     if (evidence) await shot(page, '01-picker')
     await radio.check()
     if (evidence) {
@@ -206,7 +221,16 @@ async function present({page, title, client}: Awaited<ReturnType<typeof open>>, 
           win.hide()
         })
         if (side) {
-          await side.bringToFront()
+          // Reassert both positions after the system dialog has been dismissed.
+          // Chrome can restore the previous window bounds when raised.
+          for (const [index, panel] of [side, source].entries()) {
+            const session = await panel.context().newCDPSession(panel)
+            const {windowId} = await session.send('Browser.getWindowForTarget')
+            const {width, height} = await panel.evaluate(() => ({width: screen.width, height: screen.height}))
+            const half = Math.floor(width / 2)
+            await session.send('Browser.setWindowBounds', {windowId, bounds: {top: 0, left: index ? 0 : half, width: half, height}})
+            await panel.bringToFront()
+          }
         } else {
           const session = await source.context().newCDPSession(source)
           const {windowId} = await session.send('Browser.getWindowForTarget')
@@ -303,7 +327,7 @@ async function checkMedia(page: Page) {
       const ctx = document.createElement('canvas').getContext('2d')!
       ctx.drawImage(element, element.videoWidth * (evidence ? 0.15 : 0.5), element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
       const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
-    if (evidence) {
+      if (evidence) {
         ctx.drawImage(element, element.videoWidth * 0.85, element.videoHeight / 2, 1, 1, 0, 0, 1, 1)
         const [rightR, rightG, rightB] = ctx.getImageData(0, 0, 1, 1).data
         // Compare channels so Windows dimming cannot turn a blue test window
@@ -314,12 +338,12 @@ async function checkMedia(page: Page) {
         return [r,g,b,rightR,rightG,rightB].join(',')
       }
       return g > 150 && r < 80 ? 'green' : r > 150 && b > 100 && g < 80 ? 'magenta' : [r,g,b].join(',')
-    }, evidence || crossVM)
+    }, monitor || crossVM)
     if (marker === 'green' || marker === 'magenta') markers.add(marker)
-    else if (samples.size < 5) samples.add(marker)
+    else if (marker && samples.size < 5) samples.add(marker)
     return markers.size
   }, {timeout, message: 'Expected both changing browser colors in decoded video'}).toBe(2)
-    .finally(() => { if (surface) console.log('Viewer samples', [...markers], [...samples]) })
+    .finally(() => { if (surface) console.log('::notice::Viewer colors ' + [...markers].join(',') + ' other pixels ' + [...samples].join(' / ')) })
     .then(() => console.log('Decoded both browser colors'))
   const peaks = {microphone: 0, browser: 0, leakage: 0}
   let matches = 0
@@ -355,17 +379,21 @@ async function receive(page: Page, client?: ElectronApplication) {
     await button(page, 'Test return').click()
     const leakage = await page.evaluate(async () => {
       let peak = 0
+      let missed = 0
       for (let n = 0; n < 80; n++) {
         const stream = window.probe(true).find(row => row.label === 'Stream sound')
-        if (!stream || stream.tones[2] < 0.003) throw Error('Lost the system audio reference')
+        if (!stream) throw Error('Lost the system audio track')
+        // Measure leakage on every sample, even during a missing reference.
         peak = Math.max(peak, stream.tones[3])
+        if (stream.tones[2] < 0.003) missed++
         await new Promise(resolve => setTimeout(resolve, 100))
       }
-      return peak
+      return {peak, missed}
     })
     console.log('1100 Hz return in the received system track', leakage)
-    await report('1100 Hz return in the received system track ' + leakage)
-    expect(leakage).toBeLessThan(0.001)
+    await report('1100 Hz return in the received system track ' + JSON.stringify(leakage))
+    expect(leakage.peak).toBeLessThan(0.001)
+    expect(leakage.missed, 'Missing 100 ms reference samples').toBe(0)
     await expect.poll(() => page.evaluate(() => window.probe().some(row =>
       row.label !== 'Stream sound' && row.rms < 0.0001)), {timeout: 18000}).toBe(true)
     await expect.poll(() => page.evaluate(() => window.probe().some(row =>
@@ -472,16 +500,20 @@ test('real browser video, stream sound and microphone reach the viewer', async (
         win.webContents.setBackgroundThrottling(false)
         win.hide()
       })
-      await Promise.all([host && receive(host.page, host.client).catch(error => {
-        console.error('Viewer failed:', error.message)
-        throw error
-      }), guest && present(guest, true)])
+      await Promise.all([host && receive(host.page, host.client), guest && present(guest, true)])
     }
     if (role === 'guest') await expect(button(guest!.page, 'Join room')).toBeVisible({timeout})
   } catch (error) {
     for (const client of clients) {
       const page = await client.firstWindow()
-      console.error(await page.getByRole('alert').allTextContents())
+      const status = await page.evaluate(() => ({
+        picker: !!document.querySelector('.share-picker[open]'),
+        loading: document.querySelector('.share-grid')?.getAttribute('aria-busy'),
+        choices: document.querySelectorAll('.share-grid input').length,
+        share: !!document.querySelector('figure[data-kind=share] video'),
+        errors: document.querySelectorAll('[role=alert]').length,
+      }))
+      console.error('Capture state', status)
     }
     throw error
   } finally {

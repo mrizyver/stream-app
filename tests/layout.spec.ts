@@ -5,6 +5,11 @@ import {join} from 'node:path'
 import {startTabAudio} from '../apps/desktop/main/tab-audio'
 import pkg from '../package.json' with {type: 'json'}
 
+// Hosted macOS uses different native select metrics, scrollbars and glyph
+// rasterization. Compare both environments strictly against their own images.
+const nativeSnapshot = (name: string) =>
+  name + (process.env.GITHUB_ACTIONS === 'true' ? '-hosted' : '') + '.png'
+
 const button = (page: Page | Locator, name: string) => page.getByRole('button', {name, exact: true})
 type OpenClient = (name: string, invite?: string, preview?: boolean) => Promise<{client: ElectronApplication; page: Page}>
 
@@ -62,7 +67,7 @@ test('permission walkthrough is optional, sequential and available again in sett
   await expect(dialog).toHaveAccessibleName('Microphone')
   await page.mouse.move(0, 0)
   if (process.platform === 'darwin') {
-    await expect(dialog).toHaveScreenshot('permissions.png', {scale: 'css', animations: 'disabled'})
+    await expect(dialog).toHaveScreenshot(nativeSnapshot('permissions'), {scale: 'css', animations: 'disabled'})
   }
   await expect(dialog).not.toContainText('All permissions are optional')
   await expect(button(dialog, 'Open settings')).toHaveCount(1)
@@ -120,7 +125,7 @@ test('golden: desktop preview at minimum window size', {tag: '@golden'}, async (
   test.skip(process.platform !== 'darwin', 'These Electron baselines use macOS system fonts and controls.')
   const {page} = await openClient('Alex', undefined, true)
   await page.setViewportSize({width: 850, height: 580})
-  await expect(page).toHaveScreenshot('desktop-preview.png', {scale: 'css', animations: 'disabled'})
+  await expect(page).toHaveScreenshot(nativeSnapshot('desktop-preview'), {scale: 'css', animations: 'disabled'})
   await expect(page.locator('.preview-version')).toHaveText('v' + pkg.version)
 })
 
@@ -150,7 +155,7 @@ test('golden: camera orientation and Windows tab audio guide', {tag: '@golden'},
     }
   })
   await page.mouse.move(0, 0)
-  await expect(page).toHaveScreenshot('camera-orientation.png', {scale: 'css', animations: 'disabled'})
+  await expect(page).toHaveScreenshot(nativeSnapshot('camera-orientation'), {scale: 'css', animations: 'disabled'})
 
   // Open the real companion page in a muted window without prompting for capture.
   let stop: () => void
@@ -165,6 +170,8 @@ test('golden: camera orientation and Windows tab audio guide', {tag: '@golden'},
       void browser.loadURL(address)
     }, url)
     const tab = await next
+    // The title bar consumes different space across macOS releases.
+    await tab.setViewportSize({width: 630, height: 428})
     await expect(button(tab, 'Share tab audio')).toBeEnabled()
     await expect(tab).toHaveScreenshot('tab-audio-guide.png', {scale: 'css', animations: 'disabled'})
   } finally {
@@ -191,7 +198,17 @@ test('golden: presentation, mixer, fullscreen and screen picker', {tag: '@golden
   await button(host, 'Revoke playback control for Eli').click()
   await expect(button(host, 'Allow playback control for Eli')).toBeVisible()
   await host.mouse.move(0, 0)
-  await expect(access).toHaveScreenshot('playback-access.png', {scale: 'css', animations: 'disabled'})
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    // At a fractional origin, locator screenshots can include an extra row.
+    // Anchor the hosted capture to the nearest whole CSS pixel instead.
+    const box = (await access.boundingBox())!
+    expect(box.width).toBe(300)
+    expect(Math.abs(box.height - 291)).toBeLessThan(1)
+    const clip = {x: Math.round(box.x), y: Math.round(box.y), width: 300, height: 291}
+    await expect(host).toHaveScreenshot(nativeSnapshot('playback-access'), {clip, scale: 'css', animations: 'disabled'})
+  } else {
+    await expect(access).toHaveScreenshot('playback-access.png', {scale: 'css', animations: 'disabled'})
+  }
   await page.locator('figure[aria-label=Alex]').hover()
   await button(page, 'Audio for Alex').click()
   await page.locator('[data-source="Mic B"]').getByRole('button', {name: 'Mute', exact: true}).click()
@@ -337,7 +354,7 @@ test('golden: microphone gain beside the microphone selector', {tag: '@golden'},
   await expect(button(page, 'Audio for Alex')).toHaveCount(0)
   const gain = page.getByRole('slider', {name: 'Microphone level'})
   await expect(gain).toHaveValue('100')
-  await expect(page.locator('#audio-devices')).toHaveScreenshot('microphone-gain.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('#audio-devices')).toHaveScreenshot(nativeSnapshot('microphone-gain'), {scale: 'css', animations: 'disabled'})
   await gain.fill('45')
   await expect(page.locator('#audio-devices')).toContainText('45%')
   await page.keyboard.press('Escape')
@@ -362,8 +379,8 @@ test('golden: active microphone, stream and diagnostics', {tag: '@golden'}, asyn
   `})
   await page.mouse.move(0, 0)
   await expect(page.locator('.audio-activity')).toHaveCount(2)
-  await expect(page.locator('#call-panel')).toHaveScreenshot('diagnostics.png', {scale: 'css', animations: 'disabled'})
-  await expect(page.locator('.call-bar')).toHaveScreenshot('audio-activity.png', {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('#call-panel')).toHaveScreenshot(nativeSnapshot('diagnostics'), {scale: 'css', animations: 'disabled'})
+  await expect(page.locator('.call-bar')).toHaveScreenshot(nativeSnapshot('audio-activity'), {scale: 'css', animations: 'disabled'})
   await button(page, 'Leave').click()
   const confirmation = page.getByRole('dialog', {name: 'Leave call?'})
   await expect(confirmation).toHaveScreenshot('leave-confirmation.png', {scale: 'css', animations: 'disabled'})
@@ -444,7 +461,7 @@ test('switches active camera and microphone from the toolbar without unmuting th
 
 test('layouts focus a presentation and fullscreen follows one speaker until sharing ends', async ({openClient}) => {
   const {page: host} = await openClient('Alex')
-  const {page: guest} = await openClient('Bea', await host.evaluate(() => window.testInvite))
+  const {page: guest, client} = await openClient('Bea', await host.evaluate(() => window.testInvite))
   const stage = guest.locator('.stage')
   const share = stage.locator('figure[data-kind=share]')
   const people = stage.locator('figure[data-kind=person]')
@@ -469,10 +486,24 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
     await button(guest, choice).click()
     await expect(stage).toHaveAttribute('data-layout', layout)
   }
+  // isFullScreen() can change before AppKit finishes resizing the window.
+  // Wait for the corresponding completion events before moving the pointer.
+  if (process.platform === 'darwin') await client.evaluate(({BrowserWindow}) => {
+    const win = BrowserWindow.getAllWindows()[0]
+    const events: string[] = []
+    Object.assign(win, {fullscreenEvents: events})
+    win.on('enter-full-screen', () => events.push('entered'))
+    win.on('leave-full-screen', () => events.push('left'))
+  })
+  const nativeTransitions = async (expected: string[]) => {
+    if (process.platform === 'darwin') await expect.poll(() => client.evaluate(({BrowserWindow}) =>
+      Reflect.get(BrowserWindow.getAllWindows()[0], 'fullscreenEvents')), {timeout: 15000}).toEqual(expected)
+  }
   await share.hover()
   await share.getByRole('button', {name: 'Fullscreen', exact: true}).click()
   await expect(stage).toHaveAttribute('data-layout', 'fullscreen')
   await expect.poll(() => guest.evaluate(() => !!document.fullscreenElement)).toBe(true)
+  await nativeTransitions(['entered'])
   const pip = stage.locator('.speaker-pip')
   await expect(pip.locator('figure[data-kind=person]')).toHaveCount(1)
   await expect(pip).toContainText('Alex')
@@ -552,11 +583,32 @@ test('layouts focus a presentation and fullscreen follows one speaker until shar
   await share.hover()
   await button(share, 'Exit fullscreen').click()
   await expect(stage).toHaveAttribute('data-layout', 'sidebar')
+  await expect.poll(() => guest.evaluate(() => document.fullscreenElement === null)).toBe(true)
+  await nativeTransitions(['entered', 'left'])
   await share.hover()
   await button(share, 'Fullscreen').click()
-  await expect(pip).toBeVisible()
-  await expect.poll(async () => (await pip.boundingBox())!.x).toBeCloseTo(bounds.x + 16)
-  await expect.poll(async () => (await pip.boundingBox())!.y).toBeCloseTo(bounds.y + 16)
+  await expect(pip).toBeVisible({timeout: 15000}).catch(async error => {
+    console.log('Fullscreen re-entry', await guest.evaluate(() => ({
+      html: !!document.fullscreenElement, layout: document.querySelector('.stage')?.getAttribute('data-layout'),
+      speaker: !!document.querySelector('.speaker-pip'), error: document.querySelector('[role=alert]')?.textContent,
+    })), await client.evaluate(({BrowserWindow}) => {
+      const win = BrowserWindow.getAllWindows()[0]
+      return {native: win.isFullScreen(), visible: win.isVisible(), focused: win.isFocused()}
+    }))
+    throw error
+  })
+  await nativeTransitions(['entered', 'left', 'entered'])
+  // Read both rectangles in the same frame and measure within the tile.
+  const position = () => pip.evaluate(element => {
+    const current = element.parentElement!.getBoundingClientRect()
+    const restored = element.getBoundingClientRect()
+    return {left: Math.round(restored.x - current.x), top: Math.round(restored.y - current.y)}
+  })
+  await expect.poll(position).toEqual({left: 16, top: 16}).catch(async error => {
+    console.log('Restored speaker position', await position(), await guest.evaluate(() =>
+      JSON.parse(localStorage.getItem('roomtone.preferences.v1') ?? '{}').speakerPip))
+    throw error
+  })
 
   await button(host, 'Stop sharing').click()
   await expect(stage).toHaveAttribute('data-layout', 'grid')

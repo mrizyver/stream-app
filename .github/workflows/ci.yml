@@ -12,8 +12,12 @@ permissions:
 
 jobs:
   desktop:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,10 +27,16 @@ jobs:
           node-version: '22.20.0'
           cache: npm
       - run: npm ci
+      - run: node node_modules/electron/install.js
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm --prefix apps/web run typecheck
+      - run: npm --prefix apps/web test
+      - run: npm --prefix apps/web run build
+      - run: node --test scripts/release/publish.check.mjs
       - name: Allow Electron's sandbox on Ubuntu
+        if: runner.os == 'Linux'
         run: |
           # Ubuntu 24.04 restricts user namespaces. Scope the exception to Electron.
           if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
@@ -43,7 +53,78 @@ jobs:
         env:
           ROOMTONE_TEST: '1'
           ROOMTONE_VIRTUAL_TEST: '0'
-        run: xvfb-run -a node_modules/.bin/playwright test
+          ROOMTONE_TEST_UDP: '1'
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" npx --no-install playwright test --reporter=list,github --forbid-only
+      - name: Install browser engines
+        if: always() && !cancelled()
+        shell: bash
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == Linux ]]; then args=(--with-deps); fi
+          npx --no-install playwright install "${args[@]}" webkit firefox
+      - name: Provide a silent output clock for Linux browser engines
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=roomtone_test rate=48000
+          pactl set-default-sink roomtone_test
+      - name: Provide a virtual output for Windows browser engines
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && !cancelled()
+        shell: pwsh
+        run: |
+          foreach ($service in 'AudioEndpointBuilder', 'Audiosrv') {
+            if ((Get-Service $service).Status -ne 'Running') { Start-Service $service }
+          }
+          ./tests/windows-audio-device.ps1
+      - name: Browser and mixed-client calls
+        if: always() && !cancelled()
+        env:
+          ROOMTONE_WEB_DESKTOP: '1'
+          ROOMTONE_WEB_UDP: '1'
+          PULSE_SINK: roomtone_test
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "$RUNNER_OS" == Linux ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" npm --prefix apps/web run e2e -- --reporter=list,github --forbid-only
+      - name: Save macOS visual differences
+        if: runner.os == 'macOS' && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-visual-differences
+          path: |
+            test-results/**/*.png
+            apps/web/test-results/**/*.png
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Silent hosted room smoke test
+        if: runner.os == 'Linux' && !cancelled()
+        run: xvfb-run -a node tests/remote-call.mjs
+      - name: Check the Pages proxy and isolated HTTPS room
+        if: runner.os == 'Linux' && !cancelled()
+        working-directory: apps/web
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pages" --no-audit --no-fund wrangler@4.177.0
+          cli="$RUNNER_TEMP/pages/node_modules/.bin/wrangler"
+          "$cli" pages functions build --outdir out/functions
+          node --import tsx tests/pages-runtime.mjs "$cli"
+
+      - name: Test the download site using local Pages and D1
+        if: runner.os == 'Linux' && !cancelled()
+        working-directory: apps/site
+        run: |
+          cli="$RUNNER_TEMP/pages/node_modules/.bin/wrangler"
+          "$cli" d1 execute roomtone-comments --local --file migrations/0001_comments.sql
+          "$cli" pages dev --ip 127.0.0.1 --port 8788 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8788/ -o /dev/null
+          npm test
 
   native:
     strategy:
@@ -78,7 +159,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          for /f "usebackq tokens=*" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%I"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
           call native\windows\build.cmd || exit /b 1
           cl /nologo /std:c++17 /EHsc native\windows\pcm.test.cpp /Fe:pcm-test.exe || exit /b 1
           pcm-test.exe

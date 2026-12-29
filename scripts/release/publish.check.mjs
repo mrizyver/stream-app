@@ -79,7 +79,7 @@ test('all six files are verified before release and repeated publication is idem
   const { directory, server, run } = await fixture(t)
   await run()
   assert.equal(server.writes.length, 7)
-  assert.deepEqual(server.release.assets.links.map(link => link.name).sort(), await readdir(directory))
+  assert.deepEqual(server.release.assets.links.map(link => link.name).sort(), (await readdir(directory)).sort())
   await run()
   assert.equal(server.writes.length, 7)
 })

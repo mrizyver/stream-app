@@ -27,9 +27,6 @@
 .stage:is([data-layout="spotlight"], [data-layout="fullscreen"]) > figure { height: 100% }
 .stage[data-layout="fullscreen"] { background: black }
 .stage[data-layout="fullscreen"] > figure { border-radius: 0 }
-/* The fullscreen figure handles pointer activity. Keep a composited video
-   surface from intercepting the toolbar on platforms with native overlays. */
-.stage[data-layout="fullscreen"] > figure > video { pointer-events: none }
 .stage figure {
   position: relative;
   display: grid;
@@ -146,7 +143,9 @@
   border-radius: inherit;
   pointer-events: none;
 }
-.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+/* The figure handles hover and selection. A composited video must never
+   intercept a tile control when the window changes size or Space. */
+.stage video { pointer-events: none; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
 .stage [data-kind="person"] video { object-fit: cover }
 .initial {
   display: grid;
@@ -178,6 +177,7 @@
 .stage figcaption svg { flex-shrink: 0 }
 .stage figure > button {
   position: absolute;
+  z-index: 1;
   bottom: 12px;
   right: 12px;
   width: 36px;

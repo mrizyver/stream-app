@@ -42,8 +42,10 @@ async function withClients(run: (launch: (name: string, invite?: string) => Prom
     const client = await electron.launch({
       args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
         ...(relay ? ['--disable-features=WebRtcHideLocalIpsWithMdns'] : []),
-        ...(sustained ? ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
-          '--disable-background-timer-throttling'] : []),
+        // All clients are active test endpoints, even when another Electron
+        // window obscures the sender on a single-monitor runner.
+        '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+        '--disable-background-timer-throttling',
         ...(invite ? [invite] : [])],
       env,
     })
@@ -130,10 +132,13 @@ test('signaling reconnect keeps healthy media, but rebuilds after a missed negot
     for (const page of [sender, viewer]) await expect.poll(() => peers(page)).toEqual(['connected'])
     const video = viewer.locator(share)
     const before = await video.elementHandle()
+    // A tile can mount before its first decoded frame. Establish live
+    // media before checking that reconnect preserves the same receiver.
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(5)
     const initial = await received(viewer, share)
     await viewer.evaluate(() => window.reconnect())
     await expect(viewer.getByText('connected · 2 people')).toBeVisible()
-    await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(initial.frames + 5)
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(initial.frames + 5)
     expect(await before!.evaluate(node => node.isConnected)).toBe(true)
     for (const page of [sender, viewer]) expect(await peers(page)).toEqual(['connected'])
     await expect(viewer.locator(camera)).toBeVisible()
@@ -147,7 +152,7 @@ test('signaling reconnect keeps healthy media, but rebuilds after a missed negot
     await expect(viewer.locator(camera)).toHaveCount(0)
     await expect.poll(() => peers(sender)).toEqual(['closed', 'connected'])
     await expect.poll(() => peers(viewer)).toEqual(['closed', 'connected'])
-    await expect.poll(async () => (await received(viewer, share)).frames).toBeGreaterThan(5)
+    await expect.poll(async () => (await received(viewer, share)).frames, {timeout: 15000}).toBeGreaterThan(5)
     await expect(viewer.locator(share)).toHaveCount(1)
   })
 })
@@ -321,7 +326,7 @@ async function checkAudio(page: Page) {
   }), {timeout: 12000}).toBe(true)
 }
 
-async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<VideoPlan>) {
+async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<VideoPlan>, sender?: Page) {
   await checkAudio(page)
   const videos = [[camera, plan.camera], [share, plan.share]] as const
   for (const [selector, height] of videos) {
@@ -346,27 +351,31 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   if (plan.share) await expect.poll(async () => (await received(page, share)).frames,
     {timeout: 20000}).toBeGreaterThan(60)
   const start = await Promise.all(videos.map(([selector]) => received(page, selector)))
-  const timing = await page.evaluate(async active => {
+  // Keep the five-second UDP check. For the automatic quality test
+  // take ten full pulses at each tier, including under heavy CPU load.
+  const duration = plan.share ? (sender ? 10200 : 5200) : 1500
+  const timing = await page.evaluate(async ({active, duration}) => {
     const sample = active ? (window as unknown as TestWindow).measureMovie() : undefined
-    await new Promise(resolve => setTimeout(resolve, active ? 5200 : 1500))
+    await new Promise(resolve => setTimeout(resolve, duration))
     sample?.stop()
     return sample && {pulses: sample.pulses, flashes: sample.flashes}
-  }, !!plan.share)
+  }, {active: !!plan.share, duration})
   const end = await Promise.all(videos.map(([selector]) => received(page, selector)))
   await checkAudio(page)
   // Under real shaping the sender can advance to a different tier during
   // the timing window. Never compare the new decoder height to a stale plan.
   const actual = await current?.()
-  if (actual && (actual.share !== plan.share || actual.camera !== plan.camera || actual.fps !== plan.fps)) {
+  const changed = actual && (actual.share !== plan.share || actual.camera !== plan.camera || actual.fps !== plan.fps)
+  if (changed) {
     console.log('Sender changed quality during measurement', plan, actual)
     expect(actual.share).toBeGreaterThan(0)
     expect(end[1].frames).toBeGreaterThan(start[1].frames)
-    return
+    if (!sender) return
   }
   for (const [index, [selector, height]] of videos.entries()) {
     const decoded = end[index].frames - start[index].frames
     if (height) {
-      expect(Math.abs(end[index].height - height), selector).toBeLessThanOrEqual(8)
+      if (!changed) expect(Math.abs(end[index].height - height), selector).toBeLessThanOrEqual(8)
       expect(decoded, selector).toBeGreaterThan(10)
     } else {
       expect(decoded, selector + ' paused').toBe(0)
@@ -375,13 +384,36 @@ async function checkMedia(page: Page, plan: VideoPlan, current?: () => Promise<V
   if (!timing) return
   const signed = timing.pulses.map(pulse => timing.flashes.map(flash => flash - pulse)
     .sort((a, b) => Math.abs(a) - Math.abs(b))[0]).filter(offset => Math.abs(offset) < 500)
-  console.log('Video minus audio (ms)', signed.map(Math.round))
+  if (sender) {
+    const sent = await sender.evaluate(() => window.movieTimestamps)
+    const latency = (points: number[]) => points.map(point => Math.round(point -
+      sent.reduce((best, stamp) => Math.abs(stamp - point) < Math.abs(best - point) ? stamp : best, Infinity)))
+    console.log('Film markers (ms)', {video: latency(timing.flashes), audio: latency(timing.pulses)})
+  }
+  console.log('Video minus audio (ms)', signed.map(Math.round), await page.evaluate(async () => {
+    const state = window as unknown as TestWindow
+    const tile = document.querySelector<HTMLVideoElement>('figure[data-kind=share] video')
+    const track = (tile?.srcObject as MediaStream | null)?.getVideoTracks()[0]
+    const peer = state.peers.find(pc => pc.getReceivers().some(receiver => receiver.track === track))
+    const group = track && state.trackStreams.get(track.id)
+    if (!peer || !group) return {missing: 'presentation receiver'}
+    const reports = [...(await peer.getStats()).values()]
+    const paired = reports.filter(row => row.type === 'inbound-rtp' && group && state.trackStreams.get(row.trackIdentifier) === group)
+    const video = paired.find(row => row.kind === 'video')
+    const audio = paired.find(row => row.kind === 'audio')
+    const receiver = peer.getTransceivers().find(item => item.mid === video?.mid)?.receiver
+    return {height: video?.frameHeight, target: receiver?.jitterBufferTarget,
+      rtp: Math.round(video?.estimatedPlayoutTimestamp - audio?.estimatedPlayoutTimestamp),
+      fps: video?.framesPerSecond, audioMs: Math.round(1000 * audio?.jitterBufferDelay / audio?.jitterBufferEmittedCount),
+      buffer: Math.round(1000 * video?.jitterBufferDelay / video?.jitterBufferEmittedCount)}
+  }))
   const offsets = signed.map(Math.abs)
-  expect(offsets.length).toBeGreaterThanOrEqual(2)
+  expect(offsets.length).toBeGreaterThanOrEqual(sender ? 4 : 2)
   return offsets
 }
 
 test('silent P2P adapts each viewer independently, preserves movie audio and recovers video', async () => {
+  test.setTimeout(240000)
   await withClients(async launch => {
     const sender = await launch('Alex')
     const invite = await sender.evaluate(() => (window as unknown as TestWindow).testInvite)
@@ -408,7 +440,21 @@ test('silent P2P adapts each viewer independently, preserves movie audio and rec
         const current = (name: string) => sender.evaluate(name => (window as unknown as TestWindow).testBandwidthState(name), name)
         await expect.poll(() => current('Bea')).toEqual(plan)
         await expect.poll(() => current('Chris')).toEqual(full)
-        const results = await Promise.all([checkMedia(limited, plan), checkMedia(healthy, full)])
+        const automatic = bitsPerSecond === null ? () => current('Bea') : undefined
+        const results = await Promise.all([
+          checkMedia(limited, plan, automatic, sender), checkMedia(healthy, full, undefined, sender),
+        ])
+        if (automatic) {
+          // A real estimate can change the tier while the timing sample
+          // runs. Verify the final decoded dimensions against that tier.
+          for (const [selector, feed] of [[camera, 'camera'], [share, 'share']] as const) {
+            await expect.poll(async () => {
+              const expected = (await automatic())[feed]
+              const actual = await received(limited, selector)
+              return expected > 0 && Math.abs(actual.height - expected) <= 8
+            }, {timeout: 15000, message: selector + ' automatic recovery'}).toBe(true)
+          }
+        }
         offsets.push(...results.flatMap(values => values ?? []))
       })
     }

@@ -43,11 +43,11 @@ jobs:
           Write-Host "Audio endpoints: $($endpoints.Count)"
           $endpoints | Select-Object Status, FriendlyName | Format-Table
       - name: Install VB-CABLE on the disposable ARM64 VM
-        if: matrix.audio != 'tab' && runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted'
         shell: pwsh
         run: ./tests/windows-audio-device.ps1
       - name: Configure the virtual monitor
-        if: matrix.audio == 'monitor'
+        if: matrix.audio == 'monitor' || (inputs.surface == 'display' && (matrix.audio == 'system' || matrix.audio == 'tab'))
         shell: pwsh
         run: ./tests/windows-display.ps1
       - run: npm ci
@@ -72,7 +72,7 @@ jobs:
           ROOMTONE_SHARE_SENDER: guest
           ROOMTONE_SHARE_SURFACE: ${{ matrix.audio == 'monitor' && 'display' || matrix.audio == 'fullscreen-window' && 'window' || inputs.surface || 'window' }}
           ROOMTONE_MONITOR_EVIDENCE: ${{ matrix.audio == 'monitor' && '1' || '0' }}
-        run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list --forbid-only
+        run: npx --no-install playwright test tests/browser-share.spec.ts --reporter=list,github --forbid-only
       - name: Save the Windows 11 sharing flow
         if: always() && matrix.audio == 'monitor'
         uses: actions/upload-artifact@v4

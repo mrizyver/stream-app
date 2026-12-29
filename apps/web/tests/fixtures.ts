@@ -125,6 +125,15 @@ export function installSyntheticMedia(realTab = false, callSeconds = 0) {
     oscillator.connect(gain).connect(output)
     oscillator.start()
     void context.resume()
+    if (!film && /AppleWebKit/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent)) {
+      // A constant sine can be removed as background noise by the WebKit
+      // microphone pipeline. Keep its frequency but give it a speech envelope.
+      for (let second = 0; second <= 60; second++) {
+        gain.gain.setValueAtTime(0.16, second)
+        gain.gain.linearRampToValueAtTime(0.03, second + 0.3)
+        gain.gain.linearRampToValueAtTime(0.16, second + 0.5)
+      }
+    }
     if (film) {
       // Clock the image and the pulse from the same synthetic sender clock.
       for (let second = 1; second <= (callSeconds ? callSeconds + 360 : 60); second++) {
@@ -221,7 +230,11 @@ export const test = base.extend<{client: (engine?: 'chrome' | 'webkit' | 'firefo
     try {
       await use(async (engine = 'chrome') => {
         if (engine === 'webkit') viewer ??= await webkit.launch({channel: undefined, args: []})
-        if (engine === 'firefox') viewer ??= await firefox.launch({channel: undefined, args: [], firefoxUserPrefs: {'media.volume_scale': '0.0'}})
+        if (engine === 'firefox') viewer ??= await firefox.launch({channel: undefined, args: [], firefoxUserPrefs: {
+          'media.volume_scale': '0.0',
+          'media.cubeb.force_sample_rate': 48000,
+          'media.autoplay.default': 0,
+        }})
         const context = await (viewer && engine !== 'chrome' ? viewer : browser).newContext({
           baseURL: webOrigin,
           viewport: {width: 1280, height: 800},
@@ -229,7 +242,10 @@ export const test = base.extend<{client: (engine?: 'chrome' | 'webkit' | 'firefo
         })
         contexts.push(context)
         await context.addInitScript(installSyntheticMedia)
-        return context.newPage()
+        const page = await context.newPage()
+        page.on('pageerror', error => console.error(engine, 'page error', error.name,
+          error.message.replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]').slice(0, 120)))
+        return page
       })
     } finally {
       await Promise.all(contexts.map(context => context.close()))
@@ -248,7 +264,14 @@ export async function join(page: Page, name: string, invitation?: string) {
   if (invitation) await page.getByRole('link', {name: 'Open in browser'}).click()
   await page.getByLabel('Your name').fill(name)
   await button(page, invitation ? 'Join room' : 'Create a room').click()
-  await expect(button(page, 'Leave')).toBeVisible()
+  const leave = button(page, 'Leave')
+  const error = page.getByRole('alert')
+  await expect(leave.or(error).first()).toBeVisible({timeout: 15000})
+  if (await error.isVisible()) {
+    const message = (await error.innerText()).replace(/[A-Za-z0-9_-]{32,}/g, '[redacted]')
+    throw new Error('Joining failed: ' + message)
+  }
+  await expect(leave).toBeVisible()
 }
 
 export async function copyInvitation(page: Page) {

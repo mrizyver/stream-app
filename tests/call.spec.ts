@@ -11,6 +11,7 @@ declare global {
   interface Window {
     probe: (tapered?: boolean) => Reading[]
     testInvite: string
+    testBandwidthState: (name: string) => {camera: number; share: number; fps: number}
     reconnect: () => Promise<void>
     measureMovie: () => {flashes: number[]; pulses: number[]; stop: () => void}
     movieTimestamps: number[]
@@ -26,7 +27,9 @@ async function openClient(profile: string, invite?: string, windows = process.en
   if ('NO_COLOR' in env) delete env.FORCE_COLOR
   const client = await electron.launch({
     args: ['.', '--user-data-dir=' + profile, '--mute-audio', '--use-fake-device-for-media-stream',
-      ...(invite ? [invite] : [])],
+      // Each synthetic participant stays active even if the runner has one display.
+      '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding',
+      '--disable-background-timer-throttling', ...(invite ? [invite] : [])],
     env,
   })
   try {
@@ -650,8 +653,19 @@ test('silent room with independent mixes, recovery and five participants', async
     }
     await first.keyboard.press('Escape')
     for (const listener of [first, second]) {
-      await expect.poll(() => listener.locator('video').evaluate(video => (video as HTMLVideoElement).videoWidth), {timeout: 15000})
-        .toBeGreaterThan(0)
+      // The share can arrive before the first frame, or temporarily be
+      // represented by the paused tile. Keep the entire wait in one poll.
+      const share = listener.locator('figure[data-kind=share] video')
+      await expect.poll(() => share.evaluateAll(elements =>
+        (elements[0] as HTMLVideoElement | undefined)?.videoWidth ?? 0), {timeout: 15000})
+        .toBeGreaterThan(0).catch(async error => {
+          console.log('Initial presentation', await listener.evaluate(() => ({
+            video: document.querySelector('figure[data-kind=share]')?.textContent,
+            error: document.querySelector('[role=alert]')?.textContent,
+            audio: window.probe().map(({label, rms, playing}) => ({label, rms, playing})),
+          })), await sender.evaluate(() => ['Bea', 'Chris'].map(name => window.testBandwidthState(name))))
+          throw error
+        })
       for (const [index, label] of ['Mic A', 'Mic B', 'Movie audio'].entries()) await signal(listener, label, index)
     }
     await Promise.all(clients.map(client => client.evaluate(({app}) => { app.getAppMetrics() })))
@@ -841,7 +855,8 @@ test('silent room with independent mixes, recovery and five participants', async
       await page.getByLabel('Adjust quality to connection').uncheck()
       await panel(page, 'Call settings')
       await page.getByRole('button', {name: 'Turn camera on', exact: true}).click()
-      await expect(page.locator('figure[data-kind=person] video').first()).toBeVisible()
+      await expect(page.locator('figure[data-local=true] video')).toBeVisible()
+      await expect(page.getByRole('button', {name: 'Turn camera off', exact: true})).toBeEnabled()
       await page.getByRole('button', {name: 'Test return', exact: true}).click()
     }
     await expect(sender.locator('figure[data-kind=person] video')).toHaveCount(5, {timeout: 30000})
@@ -886,7 +901,23 @@ test('silent room with independent mixes, recovery and five participants', async
       expect.soft(p95).toBeLessThanOrEqual(100)
     }
     await panel(sender, 'Stop sharing')
-    await panel(sender, 'Turn camera off')
+    await expect(sender.locator('figure[data-kind=share]')).toHaveCount(0)
+    const camera = sender.getByRole('button', {name: 'Turn camera off', exact: true})
+    await expect(camera).toBeEnabled().catch(async error => {
+      // Only include source lifecycle events from this synthetic profile.
+      const events = await clients[0].evaluate(({app}) => {
+        const fs = process.getBuiltinModule('node:fs')!
+        const file = process.getBuiltinModule('node:path')!.join(app.getPath('userData'), 'roomtone.log')
+        return fs.readFileSync(file, 'utf8').split('\n').filter(line => / source (camera|share) /.test(line)).slice(-10)
+      })
+      console.log('Presenter after stopping share', events, await sender.evaluate(() => ({
+        camera: !!document.querySelector('figure[data-local=true] video'),
+        control: document.querySelector('.device-pair button')?.getAttribute('aria-label'),
+        error: document.querySelector('[role=alert]')?.textContent,
+      })))
+      throw error
+    })
+    await camera.click()
     await panel(sender, 'Audio devices')
     await panel(sender, 'Turn microphones off')
     await sender.keyboard.press('Escape')

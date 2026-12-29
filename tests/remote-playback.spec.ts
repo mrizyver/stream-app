@@ -143,11 +143,15 @@ async function clearFocus(page: Page) {
 async function expectPulse(page: Page, name: string, trigger: () => Promise<void>) {
   const tile = page.locator('figure[data-kind=person][aria-label="' + name + '"]')
   const pulse = await tile.evaluateHandle(element => {
-    const state = {count: 0}
+    const state = {count: 0, icon: false, animation: ''}
     const observer = new MutationObserver(records => {
       for (const record of records) {
         for (const item of record.addedNodes) {
-          if (item instanceof HTMLElement && item.matches('[data-playback-notice]')) state.count++
+          if (item instanceof HTMLElement && item.matches('[data-playback-notice]')) {
+            state.count++
+            state.icon = !!item.querySelector('svg.lucide-play')
+            state.animation = getComputedStyle(item).animationName
+          }
         }
       }
     })
@@ -158,7 +162,7 @@ async function expectPulse(page: Page, name: string, trigger: () => Promise<void
     await trigger()
     await expect.poll(() => pulse.evaluate(({state}) => state.count)).toBe(1)
     await expect(tile.locator('[data-playback-notice]')).toHaveCount(0)
-    expect(await pulse.evaluate(({state}) => state.count)).toBe(1)
+    expect(await pulse.evaluate(({state}) => state)).toEqual({count: 1, icon: true, animation: 'playback-fade'})
   } finally {
     await pulse.evaluate(({observer}) => observer.disconnect())
     await pulse.dispose()
@@ -362,11 +366,7 @@ test('playback control starts enabled and follows the selected share from anywhe
   const notice = host.page.locator('figure[data-kind=person][aria-label=Bea] [data-playback-notice]')
   await expect(notice).toHaveCount(0)
   await clearFocus(guest.page)
-  await Promise.all([
-    expect(notice.locator('svg.lucide-play')).toBeVisible(),
-    expect(notice).toHaveCSS('animation-name', 'playback-fade'),
-    checkSpace(),
-  ])
+  await expectPulse(host.page, 'Bea', checkSpace)
   await expect(notice).toHaveCount(0)
   await alex.hover()
   await expectPulse(host.page, 'Bea', () => button(alex, 'Play or pause').click())
@@ -599,8 +599,10 @@ async function floatPresenter(client: ElectronApplication, minimize = false) {
   await client.evaluate(({BrowserWindow}, minimize) => {
     const main = BrowserWindow.getAllWindows().find(window => !window.webContents.getURL().endsWith('?pip=1'))!
     main.isFocused = () => false
-    if (minimize) main.minimize()
-    else main.emit('blur')
+    // Xvfb has no window manager to deliver native minimize events. Exercise
+    // the same Electron handler there, as for the synthetic blur above.
+    if (minimize && process.platform !== 'linux') main.minimize()
+    else main.emit(minimize ? 'minimize' : 'blur')
   }, minimize)
   await expect.poll(() => pipWindows(client).length).toBe(1)
   const pip = pipWindows(client)[0]
@@ -711,11 +713,15 @@ test('floating picture-in-picture follows speakers and preserves playback access
   const notice = pip.locator('[data-playback-notice]')
   const frames = await pip.evaluateHandle(() => {
     const camera = document.querySelector('img')!
-    const result = {interrupted: false, framesDuringPulse: 0, pulses: 0}
+    const result = {interrupted: false, framesDuringPulse: 0, pulses: 0, icon: false, fill: ''}
     const observer = new MutationObserver(records => {
       for (const record of records) {
         for (const added of record.addedNodes) {
-          if (added instanceof HTMLElement && added.matches('[data-playback-notice]')) result.pulses++
+          if (added instanceof HTMLElement && added.matches('[data-playback-notice]')) {
+            result.pulses++
+            result.icon = !!added.querySelector('svg.lucide-play')
+            result.fill = getComputedStyle(added).animationFillMode
+          }
         }
       }
       if (!camera.isConnected || document.querySelector('[data-pip-speaker]')?.textContent !== 'Chris') {
@@ -730,11 +736,8 @@ test('floating picture-in-picture follows speakers and preserves playback access
     })
     return {result, observer}
   })
-  await Promise.all([
-    expect(notice.locator('svg.lucide-play')).toBeVisible(),
-    expect(notice).toHaveCSS('animation-fill-mode', 'forwards'),
-    guest.page.keyboard.press('Space'),
-  ])
+  await guest.page.keyboard.press('Space')
+  await expect.poll(() => frames.evaluate(({result}) => result.pulses)).toBe(1)
   await expect(notice).toHaveCount(0)
   const playback = await frames.evaluate(({result, observer}) => {
     observer.disconnect()
@@ -742,6 +745,8 @@ test('floating picture-in-picture follows speakers and preserves playback access
   })
   expect(playback.interrupted).toBe(false)
   expect(playback.pulses).toBe(1)
+  expect(playback.icon).toBe(true)
+  expect(playback.fill).toBe('forwards')
   expect(playback.framesDuringPulse).toBeGreaterThan(0)
   await expect(speaker).toHaveText('Chris')
   expect(await host.requests()).toBe(1)

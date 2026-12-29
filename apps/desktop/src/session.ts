@@ -640,10 +640,14 @@ export class Call {
       this.playback.sync()
     }
     entry.track.onended = null
-    entry.stop()
-    if (this.mesh) {
-      for (const peer of this.mesh.peers.values()) peer.remove(entry)
-    } else if (entry.publication) this.room.localParticipant.unpublishTrack(entry.track).catch(error => this.fail(error))
+    if (this.mesh && !this.closed) {
+      this.mesh.removePublication(entry, entry.stop)
+    } else {
+      entry.stop()
+      if (entry.publication && !this.mesh) {
+        this.room.localParticipant.unpublishTrack(entry.track).catch(error => this.fail(error))
+      }
+    }
     if (entry.source.kind === 'share') {
       for (const other of this.outgoing.values()) {
         if (other.source.pair === id) this.remove(other.source.id)

@@ -1,4 +1,3 @@
-import {createPCM} from './pcm'
 import type {Call} from './session'
 
 const frequencies = [440, 660, 880, 1100]
@@ -16,10 +15,12 @@ export function measureMovie(call: Call) {
   let lit = false
   let loud = false
   let frame = 0
-  const inspect = () => {
+  const inspect: VideoFrameRequestCallback = (_, metadata) => {
     pixels.drawImage(video, 0, 0, 1, 1, 0, 0, 1, 1)
     const white = pixels.getImageData(0, 0, 1, 1).data[0] > 180
-    if (white && !lit) flashes.push(Date.now())
+    // Use the compositor timestamp, even if a busy renderer delivers the
+    // callback late. Keep the same epoch as the sender's movie timestamps.
+    if (white && !lit) flashes.push(performance.timeOrigin + metadata.presentationTime)
     lit = white
     frame = video.requestVideoFrameCallback(inspect)
   }
@@ -27,7 +28,10 @@ export function measureMovie(call: Call) {
   const timer = setInterval(() => {
     meter.getFloatTimeDomainData(audio)
     const peak = audio.findIndex(value => Math.abs(value) > 0.3)
-    if (peak >= 0 && !loud) pulses.push(Date.now() - (audio.length - peak) / 48)
+    if (peak >= 0 && !loud) {
+      const elapsed = (audio.length - peak) * 1000 / meter.context.sampleRate
+      pulses.push(performance.timeOrigin + performance.now() - elapsed)
+    }
     loud = peak >= 0
   }, 8)
   const stop = () => {
@@ -69,7 +73,6 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
   const pair = crypto.randomUUID()
   const labels = returnOnly ? ['Call return'] : (window as Window & {movieOnly?: boolean}).movieOnly
     ? ['Movie audio'] : ['Mic A', 'Mic B', 'Movie audio']
-  const inputs = await Promise.all(labels.map(() => createPCM(context)))
   const canvas = document.createElement('canvas')
   const options = window as Window & {fullResolutionMovie?: boolean; movieMotion?: boolean}
   canvas.width = options.fullResolutionMovie ? 1920 : 640
@@ -88,38 +91,52 @@ export async function publishFixture(call: Call, returnOnly: boolean) {
     ctx.putImageData(pixels, 0, 0)
   }
   const video = canvas.captureStream(30).getVideoTracks()[0]
+  // Use the same encoder hint as a desktop screen capture.
+  video.contentHint = 'motion'
+  // Run the fixture on the audio thread so renderer stalls cannot erase a
+  // pulse or shift the film clock. Use one sample-aligned loop per source.
   const start = context.currentTime
+  const inputs = labels.map((label, index) => {
+    const movie = label === 'Movie audio'
+    const hz = frequencies[returnOnly ? 3 : movie ? 2 : index]
+    const buffer = context.createBuffer(2, 48000, 48000)
+    const samples = buffer.getChannelData(0)
+    for (let i = 0; i < samples.length; i++) {
+      const amplitude = movie && i < 4800 ? 0.55 : 0.16
+      samples[i] = Math.sin(2 * Math.PI * hz * i / 48000) * amplitude
+    }
+    buffer.copyToChannel(samples, 1)
+    const node = context.createBufferSource()
+    const destination = context.createMediaStreamDestination()
+    node.buffer = buffer
+    node.loop = true
+    node.connect(destination)
+    node.start(start)
+    const track = destination.stream.getAudioTracks()[0]
+    return {track, stop() {
+      node.stop()
+      node.disconnect()
+      track.stop()
+    }}
+  })
   const timestamps: number[] = []
   if (!returnOnly) Object.assign(window, {movieTimestamps: timestamps})
-  let frame = 0
   let lastVideo = -1
   const timer = setInterval(() => {
-    const target = Math.round((context.currentTime - start) * 48000) + 2400
-    if (frame < target - 4800) frame = target - 4800
-    const count = target - frame
-    if (count <= 0) return
-    inputs.forEach((input, index) => {
-      if (input.track.readyState === 'ended') return
-      const samples = new Float32Array(count * 2)
-      const movie = labels[index] === 'Movie audio'
-      const hz = frequencies[returnOnly ? 3 : movie ? 2 : index]
-      for (let n = 0; n < count; n++) {
-        const sample = frame + n
-        const pulse = movie && sample % 48000 < 4800
-        const value = Math.sin(2 * Math.PI * hz * sample / 48000) * (pulse ? 0.55 : 0.16)
-        samples[n * 2] = samples[n * 2 + 1] = value
-      }
-      input.push(samples.buffer)
-    })
-    frame += count
-    // The worklet is fed 50 ms ahead. Draw the frame at the current clock position.
-    const number = Math.floor((frame - 2400) / 1600)
+    const number = Math.floor((context.currentTime - start) * 30)
     if (number === lastVideo) return
     if (Math.floor(number / 30) !== Math.floor(lastVideo / 30)) timestamps.push(Date.now())
     lastVideo = number
-    draw.fillStyle = number % 30 < 3 ? 'white' : '#162d45'
+    // Keep the marker visible on downscaled frames without forcing a
+    // full-frame scene cut twice each second on the timing-only fixture.
+    const flash = number % 30 < 3
+    draw.fillStyle = flash && (options.movieMotion || !options.fullResolutionMovie) ? 'white' : '#162d45'
     draw.fillRect(0, 0, canvas.width, canvas.height)
-    if (options.movieMotion && number % 30 >= 3) {
+    if (flash && !options.movieMotion && options.fullResolutionMovie) {
+      draw.fillStyle = 'white'
+      draw.fillRect(0, 0, 96, 96)
+    }
+    if (options.movieMotion && !flash) {
       const x = number * 4 % texture.width
       draw.drawImage(texture, x, 0, canvas.width / 2, canvas.height / 2)
       draw.drawImage(texture, x - texture.width, 0, canvas.width / 2, canvas.height / 2)
