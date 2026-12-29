@@ -122,11 +122,19 @@ it('releases excess paired delay when video no longer leads audio', async () => 
     videoDelay += 5
     await vi.advanceTimersByTimeAsync(2000)
     expect(video.jitterBufferTarget).toBe(83)
+    // Equal buffers must converge to the baseline, not grow on each tick.
+    for (let i = 0; i < 6; i++) {
+      emitted += 100
+      audioDelay += 10
+      videoDelay += 10
+      await vi.advanceTimersByTimeAsync(2000)
+    }
+    expect(video.jitterBufferTarget).toBe(48)
     emitted += 100
     audioDelay += 5
     videoDelay += 20
     await vi.advanceTimersByTimeAsync(2000)
-    expect(video.jitterBufferTarget).toBe(48)
+    expect(video.jitterBufferTarget).toBe(13)
   } finally { peer.close() }
 })
 

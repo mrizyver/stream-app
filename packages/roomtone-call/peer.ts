@@ -341,14 +341,15 @@ export class Peer {
       const picture = timestamps.get(mid(video))
       const audioBuffer = recent.get(mid(audio))
       const videoBuffer = recent.get(mid(video))
-      // RTP clocks can report a video lag even when audio is sitting in a
-      // much deeper buffer. Compare the last interval, not lifetime averages.
-      // Keep the 48 ms allowance for the receiver's audio graph.
+      // A paired stream can increase both buffers together. The mixer
+      // allowance is a baseline, not a new delay to add every two seconds.
+      // Set an absolute target from recent differential buffering, releasing
+      // excess delay on a recovered link even if both clocks are still late.
       if (audioBuffer !== undefined && videoBuffer !== undefined) {
-        const difference = audioBuffer + 48 - videoBuffer
-        if (Math.abs(difference) > 30) {
-          const correction = Math.max(-35, Math.min(35, difference / 2))
-          this.setDelay(video.receiver, Math.round(Math.max(12, Math.min(160, delay + correction))))
+        const target = Math.max(12, Math.min(160, 48 + audioBuffer - videoBuffer))
+        if (Math.abs(target - delay) > 15) {
+          const correction = Math.max(-35, Math.min(35, target - delay))
+          this.setDelay(video.receiver, Math.round(delay + correction))
         }
         continue
       }
