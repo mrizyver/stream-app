@@ -1,8 +1,11 @@
 import { DurableObject } from 'cloudflare:workers'
+import {versionHeader} from '../../packages/roomtone-call/versions.js'
 import { createRooms, type RoomDatabase } from '../../services/rooms/service.js'
 import type { Participant, SignalSocket } from '../../services/rooms/signal.js'
 
 interface Env {
+  ROOMTONE_MINIMUM_VERSION?: string
+  ROOMTONE_LATEST_VERSION?: string
   ROOMS: DurableObjectNamespace<RoomStore>
   LIVEKIT_URL?: string
   LIVEKIT_API_KEY?: string
@@ -36,6 +39,8 @@ export class RoomStore extends DurableObject<Env> {
       }),
     }
     this.rooms = createRooms({
+      minimumVersion: env.ROOMTONE_MINIMUM_VERSION,
+      latestVersion: env.ROOMTONE_LATEST_VERSION,
       url: env.LIVEKIT_URL,
       apiKey: env.LIVEKIT_API_KEY,
       apiSecret: env.LIVEKIT_API_SECRET,
@@ -85,6 +90,7 @@ export class RoomStore extends DurableObject<Env> {
       method: request.method,
       peer,
       contentType: request.headers.get('content-type') ?? undefined,
+      clientVersion: request.headers.get(versionHeader) ?? undefined,
       body: request.body ?? [],
     })
     if (request.method === 'POST' && url.pathname === '/rooms' && reply.ok) {

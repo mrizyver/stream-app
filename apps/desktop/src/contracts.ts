@@ -1,4 +1,5 @@
 import type {Device, PlaybackResult, SeekDirection} from '../../../packages/roomtone-call/contracts'
+import type {UpdateOffer} from '../../../packages/roomtone-call/versions'
 export * from '../../../packages/roomtone-call/contracts'
 
 export type Screen = Device & {thumbnail:string}
@@ -28,7 +29,7 @@ export interface Bridge {
   playPause():Promise<PlaybackResult>
   seek(direction:SeekDirection):Promise<'sent' | 'unavailable'>
   requestPlaybackAccess():Promise<'ready' | 'seek-only'>
-  request<T>(route:'rooms'|'join'|'rotate'|'end', data:Record<string,string>): Promise<T>
+  request<T>(route:'rooms'|'join'|'rotate'|'end'|'version', data:Record<string,string>): Promise<T>
   copyInvite(link:string):Promise<void>
   copyLogs():Promise<void>
   exportLogs():Promise<void>
@@ -48,6 +49,14 @@ export interface Bridge {
   onFailure(fn:(id:string,message:string)=>void):()=>void
   onInvite(fn:(code:string)=>void):()=>void
   initialInvite():Promise<string>
+  onUpdateRequired(fn:(offer:UpdateOffer)=>void):()=>void
+  onUpdateProgress(fn:(percent:number)=>void):()=>void
+  updateTarget: 'store' | 'mac' | 'win' | 'manual'
+  downloadUpdate():Promise<void>
+  cancelUpdate():Promise<void>
+  installUpdate():Promise<void>
+  callEnded():Promise<void>
+  openUpdate():Promise<void>
   platform:string
   version:string
   debug:boolean

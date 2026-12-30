@@ -1,7 +1,8 @@
 export const releases = 'https://github.com/mrizyver/stream-app/releases'
 
-const targets = [
+export const targets = [
   ['mac', 'arm64', 'dmg'],
+  ['mac', 'x64', 'dmg'],
   ['linux', 'x64', 'deb'],
   ['linux', 'x64', 'rpm'],
   ['win', 'x64', 'exe'],
@@ -9,12 +10,14 @@ const targets = [
 
 export function validateManifest(input) {
   const { schema, version, tag, files } = input
-  if (schema !== 1 || typeof version !== 'string' || version.length > 64 ||
+  // Existing releases have just the Apple silicon DMG. New releases require both.
+  const expected = schema === 1 ? targets.filter(([platform, arch]) => platform !== 'mac' || arch !== 'x64') : targets
+  if (![1, 2].includes(schema) || typeof version !== 'string' || version.length > 64 ||
       !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) ||
-      tag !== 'v' + version || !Array.isArray(files) || files.length !== targets.length) {
+      tag !== 'v' + version || !Array.isArray(files) || files.length !== expected.length) {
     throw new Error('Invalid release')
   }
-  const installers = targets.map(([platform, arch, ext]) => {
+  const installers = expected.map(([platform, arch, ext]) => {
     const name = `Roomtone-${version}-${platform}-${arch}.${ext}`
     const file = files.find(item => item.name === name)
     if (!file || file.platform !== platform || file.arch !== arch ||

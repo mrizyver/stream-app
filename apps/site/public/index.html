@@ -124,6 +124,9 @@
           <div class="icon windows" aria-hidden="true"></div>
           <h3>Windows</h3>
           <p>Windows 11 · x64</p>
+          <div class="store" id="store">
+            <a class="pill" href="https://apps.microsoft.com/" target="_blank" rel="noopener noreferrer">Open Microsoft Store</a>
+          </div>
           <div class="file">EXE</div>
         </article>
         <article data-format="deb">
@@ -143,26 +146,45 @@
     </section>
     <section class="wrap" id="install" aria-labelledby="guide">
       <h2 id="guide">Installation</h2>
-      <p>Choose the installer for your computer above. If your system blocks a file, keep its protections enabled and check with the sender.</p>
-      <details>
-        <summary>macOS</summary>
-        <p>In About This Mac, check that Chip lists an Apple M-series chip. Open the DMG and drag Roomtone into Applications. This build has an ad hoc signature and lacks Apple notarization.</p>
+      <details id="install-dmg">
+        <summary>macOS · DMG</summary>
+        <p>macOS 14.2 or later. Roomtone is free and I earn nothing from it, so I don’t want to pay $99 a year for an Apple Developer account. This build has no Apple Developer ID signature. Your Mac may ask you to confirm that you want to open it.</p>
+        <p>You can <a href="https://roomtone-web-9eu.pages.dev/">use the web version</a> without installing anything. It has fewer features. <a href="#compare">See the table below</a>.</p>
+        <h3>Installation steps</h3>
+        <ol>
+          <li>Open the <strong>DMG</strong> in Downloads. Drag <strong>Roomtone</strong> into <strong>Applications</strong>. If you’re updating, choose <strong>Replace</strong>. Eject the disk image.</li>
+          <li>Open Roomtone from Applications. If macOS says it can’t verify the developer, select <strong>Done</strong> or <strong>Cancel</strong>.</li>
+          <li>If you trust the download, open <strong>System Settings → Privacy &amp; Security</strong>. Under <strong>Security</strong>, find Roomtone and choose <strong>Open Anyway</strong>. This option lasts about an hour after the first attempt.</li>
+          <li>Confirm with your Mac password or Touch ID if prompted, then choose <strong>Open</strong>. Grant camera, microphone and screen sharing access when you need them.</li>
+        </ol>
+        <p class="examples">Apple’s examples · <a href="https://cdsassets.apple.com/live/7WUAS350/images/macos/sequoia/macos-sequoia-app-not-opened-could-not-verify-free-from-malware.png">Security warning</a> · <a href="https://cdsassets.apple.com/live/7WUAS350/images/macos/sequoia/macos-sequoia-system-settings-privacy-and-security-open-app-anyway.png">Open Anyway</a> · <a href="https://support.apple.com/en-us/102445">Apple’s guide</a></p>
+        <p>If macOS reports damage or malware, stop and download a fresh copy from the official release.</p>
       </details>
-      <details>
-        <summary>Windows</summary>
-        <p>Run the EXE and follow the setup prompts. The installer is unsigned, so Windows may show an unknown publisher warning.</p>
+      <details id="install-exe">
+        <summary>Windows · Direct EXE</summary>
+        <p>Windows 11 or later. Roomtone is free and I earn nothing from it, so I skip paid signing for the direct EXE. One Windows signing service costs about $10 a month. Windows may show <strong>Unknown publisher</strong> or a Microsoft Defender SmartScreen warning.</p>
+        <p>You can <a href="https://roomtone-web-9eu.pages.dev/">use the web version</a> without installing anything. It has fewer features. <a href="#compare">See the table below</a>.</p>
+        <h3>Installation steps</h3>
+        <ol>
+          <li>Double-click the EXE in Downloads.</li>
+          <li>If SmartScreen says <strong>Windows protected your PC</strong>, select <strong>More info</strong>. Check the file name. If it matches and you trust the download, choose <strong>Run anyway</strong> if available.</li>
+          <li>Follow the setup prompts. Open <strong>Roomtone</strong> from Start. Allow the microphone and camera when you want to use them.</li>
+        </ol>
+        <p class="examples"><a href="https://learn.microsoft.com/en-us/power-automate/desktop-flows/media/dynamics365-cs-rpa/more-info.png">See Microsoft’s example SmartScreen dialog</a></p>
       </details>
-      <details>
-        <summary>Ubuntu and Fedora</summary>
-        <p>Use DEB for Ubuntu or RPM for Fedora. Open the package in your software installer or run the matching command in the download folder, replacing the filename with your own.</p>
+      <details id="install-deb">
+        <summary>Ubuntu · DEB</summary>
+        <p>On Ubuntu x64, open the DEB with your software installer and choose <strong>Install</strong>. Or open Terminal in Downloads and run this command with the downloaded filename.</p>
         <code>sudo apt install ./Roomtone-…-linux-x64.deb</code>
+        <p>Enter your password if prompted, then open Roomtone from your applications.</p>
+      </details>
+      <details id="install-rpm">
+        <summary>Fedora · RPM</summary>
+        <p>On Fedora x64, open the RPM with Software and choose <strong>Install</strong>. Or open Terminal in Downloads and run this command with the downloaded filename.</p>
         <code>sudo dnf install ./Roomtone-…-linux-x64.rpm</code>
+        <p>Review the package, confirm the installation and open Roomtone from Activities.</p>
       </details>
-      <details>
-        <summary>Join a call</summary>
-        <p>Open the invitation and choose your browser or the desktop app. Enter your name and select Join room. You can also paste the link into either app.</p>
-      </details>
-      <p>To update Roomtone, download and install the new version manually.</p>
+      <p>Install this version once to get update notices in Roomtone. For future updates, follow the steps in the app. Microsoft Store handles updates for its edition.</p>
     </section>
 
     <section class="wrap block" aria-labelledby="guides">
@@ -185,18 +207,19 @@
     <section class="wrap comparison" aria-labelledby="compare">
       <h2 id="compare">Desktop or web?</h2>
       <p>Watch in your browser without installing anything. Use desktop Google Chrome to share a film tab with sound.</p>
+      <p>Viewers can control playback only when the presenter shares from the desktop app and gives them permission. When the presenter shares from a browser, only they can control the video.</p>
       <table>
         <thead><tr><th scope="col">Feature</th><th scope="col">Desktop</th><th scope="col">Web</th></tr></thead>
         <tbody>
           <tr><th scope="row">Watch and talk</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
           <tr><th scope="row">High sound quality</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
-          <tr><th scope="row">Viewers can pause with permission</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
+          <tr><th scope="row">Viewers can pause the video</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
           <tr><th scope="row">Viewers can rewind or skip ahead</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
           <tr><th scope="row">No installation</th><td><span class="no" aria-hidden="true">×</span><span class="sr">No</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
           <tr><th scope="row">Separate movie and voice volume</th><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td><td><span class="yes" aria-hidden="true">✓</span><span class="sr">Yes</span></td></tr>
         </tbody>
       </table>
-      <p>When the presenter shares from the desktop app, viewers on desktop or web can press Space to pause or resume a compatible player with permission. When sharing from the browser, the presenter controls playback in the film tab.</p>
+      <p>Viewers on desktop or web can press Space to pause or resume a compatible player when the presenter shares from the desktop app.</p>
       <p>For rewind and skip ahead, the presenter needs the macOS or Windows app and a shared Chrome window with the video in focus.</p>
       <details>
         <summary>Can we watch a movie together for free?</summary>
@@ -217,6 +240,7 @@
       <a class="brand" href="/"><img src="/logo.png" width="38" height="38" alt="">Room Tone</a>
       <nav aria-label="Footer">
         <a href="/#guides">Guides</a>
+        <a href="/privacy-windows.html">Windows privacy</a>
         <a href="https://github.com/mrizyver/stream-app">Source code</a>
       </nav>
     </div>

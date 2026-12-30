@@ -4,6 +4,9 @@ import {Call} from './session'
 import {parseInvite, supportsStreamAudio, type Device, type JoinReply, type RoomReply} from './contracts'
 import {DevicePreview, type PreviewInputs} from './preview'
 import {PreviewVersion} from '../../../packages/roomtone-call/preview-version'
+import {useLobbyUpdate} from '../../../packages/roomtone-call/lobby-update'
+import type {UpdateOffer} from '../../../packages/roomtone-call/versions'
+import {DesktopUpdate} from './update'
 import {defaultDevice, deviceName, deviceChoices, selectedInput} from './devices'
 import {describeError, ErrorBar, type Problem} from './errors'
 import {availableChoice, layouts, Preferences, type Layout} from './preferences'
@@ -21,6 +24,7 @@ import {usePermissions} from './permissions-context'
 import './style.css'
 
 const desktop = window.desktop
+const checkVersion = () => desktop.request<UpdateOffer | undefined>('version', {})
 
 const layoutIcons = {Auto: LayoutPanelTop, Grid: Grid2X2, Sidebar: PanelRight, Spotlight: Square}
 
@@ -239,6 +243,8 @@ function App() {
   }, [])
   const [busy, setBusy] = useState(false)
   const [call, setCall] = useState<Call>()
+  const {offer, setOffer} = useLobbyUpdate(!!call, checkVersion)
+  useEffect(() => desktop.onUpdateRequired(setOffer), [setOffer])
   useEffect(() => {
     if (call) desktop.logEvent('connection', call.state + ' · ' + (call.participants.size + 1) + ' people')
   }, [call, call?.state, call?.participants.size])
@@ -290,12 +296,14 @@ function App() {
     }
   }, [call, link])
   async function join(create: boolean) {
-    if (busy) return
+    if (busy || offer?.required) return
     setBusy(true)
     const session = new Call(() => redraw(n => n + 1), report, preferences)
+    let pendingHostKey = ''
     try {
       await Promise.all([...previews.values()].map(preview => preview.ready))
       const room = create ? await desktop.request<RoomReply>('rooms', {transport: 'p2p'}) : undefined
+      pendingHostKey = room?.hostKey ?? ''
       const code = room?.invite ?? parseInvite(invite, desktop.inviteOrigin, desktop.testWebOrigin)
       const request = {transport: 'p2p', name, invite: code, retryKey: crypto.randomUUID()}
       const reply = await desktop.request<JoinReply>('join', request).catch(error => {
@@ -305,9 +313,11 @@ function App() {
       await session.connect(reply)
       session.setOutputs(outputs)
       setHost(room?.hostKey ?? '')
+      pendingHostKey = ''
       setInvite(code)
       setCall(session)
       session.onClose(() => {
+        void desktop.callEnded().catch(report)
         setCall(undefined)
         setHost('')
       })
@@ -317,6 +327,8 @@ function App() {
       }
     } catch (error) {
       session.close()
+      void desktop.callEnded().catch(report)
+      if (pendingHostKey) void desktop.request('end', {hostKey: pendingHostKey}).catch(report)
       report(error)
     } finally { setBusy(false) }
   }
@@ -328,6 +340,8 @@ function App() {
     {!call ? <form onSubmit={event => {event.preventDefault(); void join(false)}}>
       <div className="setup">
       <h1>Join a call</h1>
+      {offer && <DesktopUpdate key={offer.version} offer={offer} busy={busy} setBusy={setBusy}
+        dismiss={() => setOffer(undefined)}/>}
       <label>Your name<input value={name} onChange={e => {
         preferences.name = e.target.value
         preferences.save()
@@ -337,8 +351,8 @@ function App() {
       <label>Output<Outputs label="Output" defaultLabel={defaultOutput} devices={outputs} value={output}
         change={id => choose('output', id)}/></label>
       <div className="join-actions">
-        <button type="submit" className="primary" disabled={busy || !name.trim() || !invite.trim()}>Join room</button>
-        <button type="button" disabled={busy || !name.trim()} onClick={() => join(true)}>Create a room</button>
+        <button type="submit" className="primary" disabled={busy || offer?.required || !name.trim() || !invite.trim()}>Join room</button>
+        <button type="button" disabled={busy || offer?.required || !name.trim()} onClick={() => join(true)}>Create a room</button>
       </div>
       </div>
       <DevicePreview devices={devices} output={output} preferences={preferences} choose={choose}

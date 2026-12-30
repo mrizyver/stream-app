@@ -12,6 +12,11 @@ extraResources:
 protocols:
   - name: Roomtone invitation
     schemes: [roomtone]
+dmg:
+  contents:
+    - { x: 130, y: 180, type: file }
+    - { x: 410, y: 180, type: link, path: /Applications }
+    - { x: 270, y: 335, type: file, path: native/macos/Roomtone-install.txt }
 mac:
   minimumSystemVersion: '14.2'
   target: [dmg]

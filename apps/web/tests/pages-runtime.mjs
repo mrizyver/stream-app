@@ -167,6 +167,10 @@ try {
     assert.equal(asset.status, 200)
     assert.equal(asset.headers.get('cache-control'), 'no-store')
   }
+  const policy = await post('version', {})
+  assert.equal(policy.status, 200)
+  assert.equal(policy.headers.get('cache-control'), 'no-store')
+  assert.deepEqual(await policy.json(), {})
   const created = await post('rooms', {transport: 'p2p'})
   assert.equal(created.status, 200)
   assert.equal(created.headers.get('cache-control'), 'no-store')

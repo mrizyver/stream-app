@@ -21,7 +21,7 @@ const downloads = 'https://gitlab.com/izyver/stream-app/-/releases/' + env.CI_CO
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'roomtone-publish-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
-  for (const suffix of ['mac-arm64.dmg', 'win-x64.exe', 'linux-x64.deb', 'linux-x64.rpm']) {
+  for (const suffix of ['mac-arm64.dmg', 'mac-x64.dmg', 'win-x64.exe', 'linux-x64.deb', 'linux-x64.rpm']) {
     await writeFile(join(directory, 'Roomtone-' + pkg.version + '-' + suffix), suffix)
   }
   execFileSync(process.execPath, [fileURLToPath(new URL('manifest.mjs', import.meta.url)), directory])
@@ -59,10 +59,10 @@ async function fixture(t) {
     } else {
       assert.equal(options.method, 'POST')
       assert.equal(url, api + '/releases')
-      assert.equal(verified.size, 6)
+      assert.equal(verified.size, 7)
       const release = JSON.parse(options.body)
       assert.equal(release.tag_name, env.CI_COMMIT_TAG)
-      assert.equal(release.assets.links.length, 6)
+      assert.equal(release.assets.links.length, 7)
       for (const link of release.assets.links) {
         assert.ok(packages.has(link.url))
         assert.equal(link.direct_asset_path, '/' + link.name)
@@ -75,13 +75,13 @@ async function fixture(t) {
   return { directory, server, run: () => publish([directory, '--publish'], env) }
 }
 
-test('all six files are verified before release and repeated publication is idempotent', async t => {
+test('all seven files are verified before release and repeated publication is idempotent', async t => {
   const { directory, server, run } = await fixture(t)
   await run()
-  assert.equal(server.writes.length, 7)
+  assert.equal(server.writes.length, 8)
   assert.deepEqual(server.release.assets.links.map(link => link.name).sort(), (await readdir(directory)).sort())
   await run()
-  assert.equal(server.writes.length, 7)
+  assert.equal(server.writes.length, 8)
 })
 
 test('partial uploads resume without duplicating package files', async t => {
@@ -89,7 +89,7 @@ test('partial uploads resume without duplicating package files', async t => {
   const name = 'SHA256SUMS'
   server.packages.set(api + '/packages/generic/roomtone/' + pkg.version + '/' + name, await readFile(join(directory, name)))
   await run()
-  assert.equal(server.writes.length, 6)
+  assert.equal(server.writes.length, 7)
 })
 
 test('a manual CI job requires the approved manifest and verifies the staged packages', async t => {

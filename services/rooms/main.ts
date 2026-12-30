@@ -23,7 +23,8 @@ if (trustLoopbackProxy && host !== '127.0.0.1') throw new Error('The trusted pro
 
 process.umask(0o077)
 if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
-const server = createRoomService({ url, apiKey, apiSecret, dbPath, trustLoopbackProxy })
+const server = createRoomService({ url, apiKey, apiSecret, dbPath, trustLoopbackProxy,
+  minimumVersion: process.env.ROOMTONE_MINIMUM_VERSION, latestVersion: process.env.ROOMTONE_LATEST_VERSION })
 if (dbPath !== ':memory:') chmodSync(dbPath, 0o600)
 
 server.listen(port, host, () => console.log(`Room service listening on ${host}:${port}`))

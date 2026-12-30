@@ -1,0 +1,17 @@
+Install Roomtone on your Mac
+
+You need macOS 14.2 or later on an Apple silicon or Intel Mac.
+Roomtone is free. This build has no Apple Developer ID signature.
+
+1. Open the DMG and drag Roomtone into Applications.
+2. If you’re updating, choose Replace. Eject the disk image.
+3. Open Roomtone from Applications.
+
+If macOS can’t verify the developer, select Done or Cancel.
+If you trust the download, open System Settings → Privacy & Security.
+Under Security, find Roomtone and choose Open Anyway. Confirm if prompted.
+If macOS reports damage or malware, stop and get a fresh copy.
+
+Installation guide https://roomtone-downloads.pages.dev/#install
+Web version https://roomtone-web-9eu.pages.dev/
+Feature comparison https://roomtone-downloads.pages.dev/#compare

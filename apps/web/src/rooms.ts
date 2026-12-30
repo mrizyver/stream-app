@@ -1,4 +1,6 @@
 import type {JoinReply, RoomReply} from '../../../packages/roomtone-call/contracts'
+import {version} from '../package.json'
+import {isVersion, updateOffer, versionHeader, type UpdateOffer} from '../../../packages/roomtone-call/versions'
 import {isInvitationCode as isCode, parseInvite, roomServiceOrigin} from '../../../packages/roomtone-call/invitations'
 
 export const roomOrigin = import.meta.env.VITE_ROOM_ORIGIN || roomServiceOrigin
@@ -23,8 +25,14 @@ export function invitation(code: string): string {
   return location.origin + '/join#' + inviteCode(code)
 }
 
-type Route = 'rooms' | 'join' | 'rotate' | 'end'
+type Route = 'rooms' | 'join' | 'rotate' | 'end' | 'version'
 const unavailable = 'Room service unavailable. Try again.'
+
+export class UpdateRequired extends Error {
+  constructor(readonly offer: UpdateOffer) {
+    super(`Roomtone v${offer.version} or later is required. Reload this page and try again.`)
+  }
+}
 
 function roomError(route: Route, status: number, message: unknown): Error {
   if (status === 404 || status === 410) {
@@ -40,9 +48,11 @@ function roomError(route: Route, status: number, message: unknown): Error {
 }
 
 async function request(route: Route, data: Record<string, string>) {
+  const headers: Record<string, string> = {'Content-Type': 'application/json'}
+  if (route === 'rooms' || route === 'join' || route === 'version') headers[versionHeader] = version
   const send = () => fetch('/api/' + route, {
     method: 'POST',
-    headers: {'Content-Type': 'application/json'},
+    headers,
     body: JSON.stringify(data),
     cache: 'no-store',
     credentials: 'omit',
@@ -55,9 +65,17 @@ async function request(route: Route, data: Record<string, string>) {
   // Only a join has a retry key. Reuse its original body so a lost reply cannot reserve another seat.
   const response = route === 'join' ? await send().catch(send) : await send()
   const body = await response.json().catch(() => { throw Error(unavailable) })
+  if (response.status === 409 && isVersion(body?.minimumVersion)) {
+    const offer = updateOffer(version, body)
+    if (offer?.required) throw new UpdateRequired(offer)
+  }
   if (!response.ok) throw roomError(route, response.status, body?.error)
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Error(unavailable)
   return body
+}
+
+export async function checkVersion() {
+  return updateOffer(version, await request('version', {}))
 }
 
 export async function createRoom(): Promise<RoomReply> {

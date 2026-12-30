@@ -1,9 +1,12 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk'
 import { signalHub } from './signal.js'
+import {isVersion, meetsMinimum} from '../../packages/roomtone-call/versions.js'
 import {invitationMarkup, invitationScript, invitationStyles} from '../../packages/roomtone-call/invitation-page.js'
 
 export interface Credentials {
+  minimumVersion?: string
+  latestVersion?: string
   url?: string
   apiKey?: string
   apiSecret?: string
@@ -22,6 +25,7 @@ export interface RoomDatabase {
 }
 
 export interface RoomRequest {
+  clientVersion?: string
   method: string
   url: string
   peer: string
@@ -100,7 +104,12 @@ function roomMissing(error: unknown) {
   return error instanceof Error && 'code' in error && error.code === 'not_found'
 }
 
-export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDatabase) {
+export function createRooms({ url, apiKey, apiSecret, minimumVersion, latestVersion }: Credentials, db: RoomDatabase) {
+  if (minimumVersion !== undefined && !isVersion(minimumVersion)) throw Error('Invalid minimum Roomtone version')
+  if (latestVersion !== undefined && (!isVersion(latestVersion) ||
+      (minimumVersion && !meetsMinimum(latestVersion, minimumVersion)))) {
+    throw Error('Invalid latest Roomtone version')
+  }
   let livekit: RoomServiceClient | undefined
   if (url || apiKey || apiSecret) {
     const endpoint = new URL(url ?? '')
@@ -313,6 +322,20 @@ export function createRooms({ url, apiKey, apiSecret }: Credentials, db: RoomDat
       if (request.method !== 'POST') throw new RequestError(405, 'Use POST')
       limit(request.peer)
       const body = await readBody(request)
+      if (request.url === '/version') {
+        if (Object.keys(body).length) throw new RequestError(400, 'Unexpected version field')
+        return respond(200, {latestVersion, minimumVersion})
+      }
+      // Only new admissions need a compatible client. Hosts can still end
+      // a room and connected peers can resume their existing sessions.
+      if (minimumVersion && (request.url === '/rooms' || request.url === '/join') &&
+          !meetsMinimum(request.clientVersion, minimumVersion)) {
+        return respond(409, {
+          error: `Update Roomtone to v${minimumVersion} or later to create or join a room.`,
+          minimumVersion,
+          latestVersion,
+        })
+      }
       if (body.transport !== undefined && body.transport !== 'p2p') {
         throw new RequestError(400, 'Unknown transport')
       }

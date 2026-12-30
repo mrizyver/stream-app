@@ -12,6 +12,15 @@ Open the settings gear in the preview or **Call settings → Permissions**. Hove
 
 On macOS, allow screen and audio recording under **Privacy & Security → Screen & System Audio Recording** and playback control under **Accessibility**. Restart Roomtone if macOS asks. Roomtone checks system audio when capture starts. On Windows, enable camera and microphone access for desktop apps. Windows uses its active media session for playback and may ask you to select a browser tab for sound.
 
+## Update Roomtone
+
+The lobby checks for updates when you open it and when you leave a call. Choose **Later** for an optional update. If the room service requires a newer version, the lobby shows the steps for your device and disables room creation and joining. An ongoing call can continue.
+
+- **Mac and Windows direct downloads**. Select **Download update**. Roomtone verifies the release signature, file size and checksum. After verification, choose **Quit and open DMG** on Mac or **Quit and run installer** on Windows. On Mac, drag Roomtone into Applications and choose **Replace**. On Windows, follow the installer prompts. Reopen Roomtone. Builds without the update key open the download page for manual installation.
+- **Microsoft Store**. Select **Open Microsoft Store** and approve the update there. The Store manages installation.
+- **Browser**. Choose **Reload Roomtone** to load the latest web version. The link keeps its invitation.
+- **Ubuntu and Fedora**. Open the download page and install the new package manually.
+
 ## Join or host a call
 
 1. Enter a display name. Choose the output for your headphones or speakers. Preview the microphone and camera or test the speaker before joining. You can listen with both inputs off. An active preview carries into the call.

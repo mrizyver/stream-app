@@ -124,6 +124,6 @@ npx --yes --package=wrangler@4.177.0 -c 'wrangler pages functions build --outdir
 npx --yes --package=wrangler@4.177.0 -c 'node --import tsx tests/pages-runtime.mjs "$(command -v wrangler)"'
 ```
 
-The four same-origin JSON POST routes allow only create, join, rotate and end operations. The proxy checks the origin, caps the body at 4 KiB, forwards the Cloudflare client address and disables caching. The browser constructs the trusted WSS endpoint and authenticates in its first message. The invitation fragment stays in the browser. The room service uses direct WebRTC and STUN. Networks requiring a relay may fail.
+The same-origin JSON POST routes allow create, join, rotate, end and version checks. The lobby sends the client version to `/api/version` without an invitation. The proxy checks the origin, caps the body at 4 KiB, forwards the Cloudflare client address and disables caching. The browser constructs the trusted WSS endpoint and authenticates in its first message. The invitation fragment stays in the browser. The room service uses direct WebRTC and STUN. Networks requiring a relay may fail.
 
 Before a separately approved deployment, verify the Pages binding and client address handling against an isolated coordinator. Test direct navigation to `/join`, the static security headers, two independent networks, room rotation and closure. Check that the release bundle excludes test hooks and local endpoints. Keep production credentials outside the web build. To roll back, restore the previous Pages deployment.

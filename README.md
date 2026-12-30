@@ -8,7 +8,7 @@ Roomtone is a free desktop app for two to five people. You can join with a displ
 
 ## Get started
 
-[Download Roomtone](https://github.com/mrizyver/stream-app/releases/latest) for macOS (Apple silicon), Windows (x64) or Linux (x64).
+[Download Roomtone](https://roomtone-downloads.pages.dev/#downloads) for macOS, Windows (x64) or Linux (x64). The download page lists the Mac architectures available for the current release.
 
 1. Open Roomtone, enter your name and select **Create a room**.
 2. Select **Copy invite** and send the link privately to the people you want to watch with. They can paste it into Roomtone and select **Join room**.

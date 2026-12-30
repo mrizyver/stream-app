@@ -60,6 +60,8 @@ jobs:
         include:
           - os: macos-15
             target: mac-arm64
+          - os: macos-15-intel
+            target: mac-x64
           - os: ubuntu-24.04
             target: linux-x64
           - os: windows-2025
@@ -68,6 +70,7 @@ jobs:
     timeout-minutes: 40
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      ROOMTONE_UPDATE_PUBLIC_KEY: ${{ vars.ROOMTONE_UPDATE_PUBLIC_KEY }}
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
       - uses: actions/checkout@v7
@@ -77,17 +80,32 @@ jobs:
         with:
           node-version: '22.20.0'
       - run: npm ci
+      - name: Require the update key for published clients
+        if: inputs.publish
+        shell: bash
+        run: test -n "$ROOMTONE_UPDATE_PUBLIC_KEY"
       - name: Download the pinned Electron runtime for this platform
         run: node node_modules/electron/install.js
-      - name: Build Apple silicon installer
+      - name: Build and verify the matching Mac installer
         if: runner.os == 'macOS'
         run: |
-          test "$(uname -m)" = arm64
+          arch=${{ matrix.target }}
+          arch=${arch#mac-}
+          test "$(node -p process.arch)" = "$arch"
           bash native/macos/build.sh
-          npm run package -- --mac --arm64 --config.mac.identity=- \
-            --config.artifactName="Roomtone-$VERSION-mac-arm64.dmg"
-          codesign --verify --deep --strict out/mac-arm64/Roomtone.app
-          hdiutil verify "out/Roomtone-$VERSION-mac-arm64.dmg"
+          npm run package -- --mac "--$arch" --config.mac.identity=- \
+            --config.artifactName="Roomtone-$VERSION-mac-$arch.dmg"
+          app=out/mac/Roomtone.app
+          if [[ "$arch" == arm64 ]]; then app=out/mac-arm64/Roomtone.app; fi
+          test "$(lipo -archs "$app/Contents/MacOS/Roomtone")" = "$(uname -m)"
+          test "$(lipo -archs "$app/Contents/Resources/native/macos/audio-capture")" = "$(uname -m)"
+          codesign --verify --deep --strict "$app"
+          image="out/Roomtone-$VERSION-mac-$arch.dmg"
+          hdiutil verify "$image"
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          cmp "$mount/Roomtone-install.txt" native/macos/Roomtone-install.txt
       - name: Build Debian and RPM packages
         if: runner.os == 'Linux'
         env:
@@ -155,10 +173,24 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.20.0'
       - uses: actions/download-artifact@v8
         with:
           name: roomtone-release
           path: release
+      - name: Sign the verified manifest for desktop updates
+        env:
+          ROOMTONE_UPDATE_PUBLIC_KEY: ${{ vars.ROOMTONE_UPDATE_PUBLIC_KEY }}
+          ROOMTONE_UPDATE_SIGNING_KEY: ${{ secrets.ROOMTONE_UPDATE_SIGNING_KEY }}
+          TAG: v${{ needs.check.outputs.version }}
+        run: |
+          (cd release && sha256sum --check SHA256SUMS)
+          node scripts/release/sign-manifest.mjs release "$TAG"
       - name: Verify the draft before making it latest
         env:
           GH_TOKEN: ${{ github.token }}

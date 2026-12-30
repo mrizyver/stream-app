@@ -33,6 +33,35 @@ async function freeze(page: Page) {
   })
 }
 
+test('a compatible browser update can wait until after the call', async ({client}) => {
+  const page = await client()
+  await page.route('**/api/version', route => route.fulfill({json: {latestVersion: '99.0.0'}}))
+  await page.goto('/')
+  await page.getByLabel('Your name').fill('Alex')
+  await expect(page.getByRole('region', {name: 'Roomtone update'})).toContainText('Update available · v99.0.0')
+  await expect(button(page, 'Create a room')).toBeEnabled()
+  await button(page, 'Later').click()
+  await expect(page.getByRole('region', {name: 'Roomtone update'})).toHaveCount(0)
+})
+
+test('a required update tells the browser guest to reload without losing the invitation', {tag: '@golden'}, async ({client}) => {
+  const page = await client()
+  await page.route('**/api/join', route => route.fulfill({status: 409, json: {minimumVersion: '99.0.0'}}))
+  const code = 'a'.repeat(32)
+  await page.goto('/join?client=web#' + code)
+  await page.getByLabel('Your name').fill('Alex')
+  await button(page, 'Join room').click()
+  const alert = page.getByRole('region', {name: 'Roomtone update'})
+  await expect(alert).toContainText('Update required · v99.0.0')
+  await expect(button(page, 'Join room')).toBeDisabled()
+  await expect(page.getByLabel('Invitation')).toHaveValue(code)
+  if (process.platform === 'darwin' && process.env.GITHUB_ACTIONS !== 'true') {
+    await expect(alert).toHaveScreenshot('required-update.png', {scale: 'css', animations: 'disabled'})
+  }
+  await button(page, 'Reload Roomtone').click()
+  await expect(page.getByLabel('Invitation')).toHaveValue(code)
+})
+
 test('golden: lobby, viewer warning, presentation, mixer and fullscreen', {tag: '@golden'}, async ({client}) => {
   test.skip(process.platform !== 'darwin', 'These Chrome baselines use macOS system fonts and controls.')
   const host = await client()

@@ -11,10 +11,11 @@ import {WebCall} from './call'
 import {InvitationPage, needsInvitationChoice} from './invitation'
 import {DevicePreview, type PreviewInputs} from './preview'
 import {PreviewVersion} from '../../../packages/roomtone-call/preview-version'
+import {UpdateNotice, useLobbyUpdate} from '../../../packages/roomtone-call/lobby-update'
 import {Stage, FloatingPreview} from './stage'
 import {canPresent, canRouteOutput} from './browser'
 import {diagnostics} from './diagnostics'
-import {createRoom, endRoom, invitation, inviteCode, joinRoom, rotateRoom} from './rooms'
+import {checkVersion, createRoom, endRoom, invitation, inviteCode, joinRoom, rotateRoom, UpdateRequired} from './rooms'
 import '../../../packages/roomtone-call/style.css'
 import './web.css'
 
@@ -259,6 +260,7 @@ function App() {
   const [invite, setInvite] = useState(location.pathname === '/join' ? location.hash.slice(1) : '')
   const [host, setHost] = useState('')
   const [call, setCall] = useState<WebCall>()
+  const {offer, setOffer} = useLobbyUpdate(!!call, checkVersion)
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -310,7 +312,7 @@ function App() {
   }, [copied])
 
   async function join(create: boolean) {
-    if (busy || current.current) return
+    if (busy || current.current || offer?.required) return
     setBusy(true)
     setError('')
     const session = new WebCall(preferences, changed, report, () => {
@@ -345,7 +347,8 @@ function App() {
     } catch (reason) {
       if (!session.closed) {
         session.close()
-        report(reason)
+        if (reason instanceof UpdateRequired) setOffer(reason.offer)
+        else report(reason)
       }
     } finally {
       // Only a newly created room needs rollback. Never end a room a guest tried to join.
@@ -391,6 +394,13 @@ function App() {
     {!call ? <form onSubmit={event => {event.preventDefault(); void join(false)}}>
       <div className="setup">
         <h1>Join a call</h1>
+        {offer && <UpdateNotice offer={offer}>
+          {offer.required && <small>Reload this page to get the latest version. Your invitation link stays open.</small>}
+          <div className="row">
+            <button type="button" className="primary" disabled={busy} onClick={() => location.reload()}>Reload Roomtone</button>
+            {!offer.required && <button type="button" onClick={() => setOffer(undefined)}>Later</button>}
+          </div>
+        </UpdateNotice>}
         <label>Your name<input value={name} maxLength={64} autoComplete="nickname" disabled={busy}
           onChange={event => {
             preferences.name = event.target.value
@@ -405,8 +415,8 @@ function App() {
           changed()
         }} help={() => setDialog('output')}/>
         <div className="join-actions">
-          <button type="submit" className="primary" disabled={busy || !name.trim() || !invite.trim()}>Join room</button>
-          <button type="button" disabled={busy || !name.trim()} onClick={() => void join(true)}>Create a room</button>
+          <button type="submit" className="primary" disabled={busy || offer?.required || !name.trim() || !invite.trim()}>Join room</button>
+          <button type="button" disabled={busy || offer?.required || !name.trim()} onClick={() => void join(true)}>Create a room</button>
         </div>
         {location.pathname === '/join' && /^[A-Za-z0-9_-]{32}$/.test(invite) &&
           <a className="desktop-invite" href={'roomtone://join/' + invite}>Open Roomtone on desktop</a>}

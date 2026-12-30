@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
-import {createRoom, endRoom, invitation, inviteCode, joinRoom, roomOrigin, rotateRoom, signalURL} from '../src/rooms'
+import {checkVersion, createRoom, endRoom, invitation, inviteCode, joinRoom, roomOrigin, rotateRoom, signalURL} from '../src/rooms'
 import {onRequest, proxyRoom} from '../functions/api/[route]'
+import {version} from '../package.json'
 
 const origin = 'https://web.example'
 const invite = 'a'.repeat(32)
@@ -58,6 +59,24 @@ describe('room adapter', () => {
     expect(requests[3].data.retryKey).not.toBe(requests[1].data.retryKey)
     expect(requests[4].data).toEqual({hostKey})
     expect(requests[5].data).toEqual({hostKey})
+    expect(fetch.mock.calls.map(([, options]) => new Headers(options?.headers).get('X-Roomtone-Version')))
+      .toEqual([version, version, version, version, null, null])
+  })
+
+  it('offers the latest build and requires it only below the minimum', async () => {
+    const fetch = vi.mocked(globalThis.fetch)
+    fetch.mockResolvedValueOnce(Response.json({minimumVersion: version, latestVersion: '99.0.0'}))
+    await expect(checkVersion()).resolves.toEqual({version: '99.0.0', required: false})
+    expect(fetch.mock.calls[0][0]).toBe('/api/version')
+    fetch.mockResolvedValueOnce(Response.json({minimumVersion: '98.0.0', latestVersion: '99.0.0'}))
+    await expect(checkVersion()).resolves.toEqual({version: '99.0.0', required: true})
+    fetch.mockResolvedValueOnce(Response.json({latestVersion: version}))
+    await expect(checkVersion()).resolves.toBeUndefined()
+  })
+
+  it('explains a required update without displaying arbitrary server text', async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(Response.json({minimumVersion: '2.0.0'}, {status: 409}))
+    await expect(createRoom()).rejects.toThrow('Roomtone v2.0.0 or later is required. Reload this page')
   })
 
   it.each([
@@ -91,13 +110,14 @@ function request(path: string, init: RequestInit = {}) {
 }
 
 describe('room proxy', () => {
-  it.each(['rooms', 'join', 'rotate', 'end'])('forwards only fixed %s paths and useful response headers', async route => {
+  it.each(['rooms', 'join', 'rotate', 'end', 'version'])('forwards only fixed %s paths and useful response headers', async route => {
     const fetch = vi.fn(async (_: Request) => Response.json({error: 'Room full'}, {
       status: 409, headers: {'Cache-Control': 'public', 'Set-Cookie': 'untrusted=value'},
     }))
     const client = request('/api/' + route)
     client.headers.set('Cookie', 'private')
     client.headers.set('CF-Connecting-IP', '192.0.2.1')
+    client.headers.set('X-Roomtone-Version', version)
     const reply = await onRequest({request: client, env: {ROOMS: {fetch}}})
     const upstream = fetch.mock.calls[0][0]
     expect(upstream.url).toBe('https://rooms.internal/' + route)
@@ -105,6 +125,7 @@ describe('room proxy', () => {
     expect(upstream.redirect).toBe('manual')
     expect(upstream.headers.get('Cookie')).toBeNull()
     expect(upstream.headers.get('CF-Connecting-IP')).toBe('192.0.2.1')
+    expect(upstream.headers.get('X-Roomtone-Version')).toBe(['rooms', 'join', 'version'].includes(route) ? version : null)
     expect(await upstream.text()).toBe('{}')
     expect(reply.status).toBe(409)
     expect(reply.headers.get('Cache-Control')).toBe('no-store')

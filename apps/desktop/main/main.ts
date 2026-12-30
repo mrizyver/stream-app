@@ -6,6 +6,10 @@ import {existsSync} from 'node:fs'
 import {join,resolve,sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {version as sourceVersion} from '../../../package.json'
+import {isVersion, updateOffer, versionHeader, type UpdateOffer} from '../../../packages/roomtone-call/versions'
+import {downloadUrl} from '../../../packages/roomtone-call/invitations'
+import {downloadInstaller, getInstaller, verifyInstaller} from './updates'
+import {rm} from 'node:fs/promises'
 import {parseInvite} from '../src/contracts'
 import {captureError,getScreens,mediaPermissions,openSettings,requestAccess,requestScreenAccess,supportsWindowsLoopback} from './access'
 import {floatingPip} from './pip'
@@ -32,6 +36,7 @@ if(!testMode){
 }
 const root=app.getAppPath()
 declare const packagedRoomServer: string
+declare const updatePublicKey: string
 // Both source and packaged launches use the configured coordinator. The
 // local development launcher explicitly supplies its own loopback address.
 const base=new URL(process.env.ROOMTONE_SERVER || packagedRoomServer || 'http://127.0.0.1:8787')
@@ -43,6 +48,17 @@ const page=origin+'/index.html'
 const trustedOrigin=(value:string)=>value===origin || value===origin+'/'
 if(base.protocol!=='https:' && !(base.protocol==='http:' && ['localhost','127.0.0.1'].includes(base.hostname))) throw Error('Use HTTPS for remote rooms')
 const platform={darwin:'macos',win32:'windows',linux:'linux'}[process.platform as 'darwin'|'win32'|'linux']
+const updateTarget = process.windowsStore ? 'store' :
+  app.isPackaged && !debugBuild && typeof updatePublicKey === 'string' && updatePublicKey
+    ? platform === 'macos' && ['arm64','x64'].includes(process.arch) ? 'mac' :
+      platform === 'windows' && process.arch === 'x64' ? 'win' : 'manual'
+    : 'manual'
+let offer: UpdateOffer | undefined
+let policyRequest = 0
+let download: AbortController | undefined
+let installer: Awaited<ReturnType<typeof downloadInstaller>> | undefined
+let installing = false
+let inCall = false
 const helper=join(app.isPackaged?process.resourcesPath:root,'native',platform,'audio-capture'+(process.platform==='win32'?'.exe':''))
 const active=new Map<string,()=>void>()
 const endpointTest=!!testWindow && platform==='windows' && process.env.ROOMTONE_TEST_ENDPOINT==='1'
@@ -108,6 +124,12 @@ function endScreen(){
   if(streamCapture)stop(streamCapture)
 }
 function release(){
+  download?.abort()
+  inCall=false
+  if(installer && !installing) {
+    void rm(installer.folder,{recursive:true,force:true}).catch(()=>{})
+    installer=undefined
+  }
   endScreen()
   pip?.setEnabled(false)
   for(const id of active.keys()) stop(id)
@@ -326,24 +348,85 @@ app.whenReady().then(async()=>{
   })
   handle('open-settings',kind=>openSettings(kind,testMode))
   handle('initial-invite',()=>invite)
+  handle('open-update',()=>{
+    if(inCall || !offer || (updateTarget!=='store' && updateTarget!=='manual'))throw Error('Update unavailable.')
+    return shell.openExternal(updateTarget==='store' ? 'ms-windows-store://pdp/?ProductId=9NM80ZZLF9TB' : downloadUrl)
+  })
+  handle('download-update',async()=>{
+    if(inCall || download || installing || installer || !offer || (updateTarget!=='mac' && updateTarget!=='win')){
+      throw Error('Update unavailable.')
+    }
+    const version=offer.version
+    const controller=download=new AbortController()
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(600_000)])
+    try {
+      const selected=await getInstaller(version,appVersion,updateTarget,process.arch,updatePublicKey,signal)
+      installer=await downloadInstaller(app.getPath('temp'),selected,signal,percent=>{
+        if(!win.isDestroyed())win.webContents.send('update-progress',percent)
+      })
+      diagnostics.log('update','verified v'+version)
+    } catch {
+      if(controller.signal.aborted)throw Error('Update canceled.')
+      throw Error('Could not download or verify the update. Try again.')
+    } finally {download=undefined}
+  })
+  handle('cancel-update',()=>{
+    download?.abort()
+    if(installer && !installing){
+      const folder=installer.folder
+      installer=undefined
+      return rm(folder,{recursive:true,force:true})
+    }
+  })
+  handle('install-update',async()=>{
+    if(!installer || installing || inCall)throw Error('Finish the call before installing an update.')
+    installing=true
+    try {
+      await verifyInstaller(installer.path,installer.file)
+      if(await shell.openPath(installer.path))throw Error('Unable to open the installer.')
+      app.quit()
+    } catch {
+      installing=false
+      throw Error('Could not verify or open the installer. Download it again.')
+    }
+  })
+  handle('call-ended',()=>{inCall=false})
   handle('playback-access',(...args:unknown[])=>playbackCommand('playback-access',args))
   handle('play-pause',(...args:unknown[])=>playbackCommand('play-pause',args))
   handle('seek',seek)
   handle('rooms',async(route:string,data:Record<string,string>)=>{
-    if(!['rooms','join','end','rotate'].includes(route))throw Error('Invalid request')
-    const response=await fetch(new URL('/'+route,base),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(12000)})
+    if(!['rooms','join','end','rotate','version'].includes(route))throw Error('Invalid request')
+    const headers:Record<string,string>={'content-type':'application/json'}
+    if(route==='rooms'||route==='join'||route==='version')headers[versionHeader]=appVersion
+    if((route==='rooms'||route==='join') && (installing || download))throw Error('Finish or cancel the update first.')
+    const requestId=route==='version'?++policyRequest:undefined
+    const response=await fetch(new URL('/'+route,base),{method:'POST',headers,body:JSON.stringify(data),redirect:'error',signal:AbortSignal.timeout(12000)})
       .catch(()=>{
         throw Error(inviteOrigin
           ? 'Room service network error. Check your internet connection and try again.'
           : 'Local room service network error. Start the coordinator or use the hosted room service.')
       })
     const body=await response.json()
+    if(response.status===409 && isVersion(body?.minimumVersion)){
+      const required=updateOffer(appVersion,body)
+      if(required?.required){
+        ++policyRequest
+        offer=required
+        win?.webContents.send('update-required',required)
+        throw Error(`Roomtone v${body.minimumVersion} or later is required to create or join a room.`)
+      }
+    }
     if(!response.ok)throw Error(body.error||'Room service unavailable')
+    if(route==='version'){
+      if(requestId===policyRequest)offer=updateOffer(appVersion,body)
+      return offer
+    }
     diagnostics.log('room',route+' succeeded')
     if(route==='join' && data.transport==='p2p'){
       if(body.transport!=='p2p')throw Error('This room service needs an update for direct calls.')
       const signal=new URL('/signal',base)
       signal.protocol=base.protocol==='https:'?'wss:':'ws:'
+      inCall=true
       return {...body,url:signal.href}
     }
     return body
@@ -385,6 +468,7 @@ app.whenReady().then(async()=>{
     additionalArguments:['--invite-origin='+inviteOrigin,'--roomtone-version='+appVersion,
       ...(testWebOrigin?['--test-web-origin='+testWebOrigin]:[]),
       ...(debugBuild?['--roomtone-debug']:[]),...(testMode?['--roomtone-test']:[]),
+      '--roomtone-update-target='+updateTarget,
       ...(tabSound?['--roomtone-tab-audio']:[])]}})
   win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
   win.webContents.on('console-message',event=>{

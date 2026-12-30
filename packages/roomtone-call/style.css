@@ -43,6 +43,11 @@ small, header span, label { color: #aab4c3 }
 form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 32px; width: min(840px, 94vw); margin: auto; background: #191e25; padding: 32px; border: 1px solid var(--line); border-radius: 16px }
 .setup, .preview { display: flex; flex-direction: column; gap: 16px; min-width: 0 }
 .setup { justify-content: center }
+.update-notice { display: grid; gap: 8px; padding: 12px; background: #232933; border-radius: 8px }
+.update-notice .row { flex-wrap: wrap }
+.update-notice small { text-align: left; line-height: 1.4 }
+.update-notice .row button { width: auto; max-width: 100%; height: auto; min-height: 36px; padding: 6px 12px }
+.update-notice progress { width: 100%; accent-color: var(--accent) }
 form:has(> .preview-version) { position: relative; padding-bottom: 32px }
 .preview-version { position: absolute; right: 16px; bottom: 8px; font-size: 12px; line-height: 16px }
 .preview-frame { display: grid; place-items: center; aspect-ratio: 16/9; background: #101318; color: #aab4c3; border-radius: 8px; overflow: hidden; container-type: size }

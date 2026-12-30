@@ -20,8 +20,8 @@ let server: Server
 let roomName: string
 let participants: string[]
 
-async function start(trustLoopbackProxy = false) {
-  server = createRoomService({ ...credentials, dbPath: join(directory, 'rooms.sqlite'), trustLoopbackProxy })
+async function start(trustLoopbackProxy = false, minimumVersion?: string, latestVersion?: string) {
+  server = createRoomService({ ...credentials, dbPath: join(directory, 'rooms.sqlite'), trustLoopbackProxy, minimumVersion, latestVersion })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
 }
@@ -36,10 +36,11 @@ function localUrl(path: string) {
   return `http://127.0.0.1:${port}/${path}`
 }
 
-async function post(path: string, body: object, realIp?: string) {
+async function post(path: string, body: object, realIp?: string, version?: string) {
   const response = await fetch(localUrl(path), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...(realIp ? {'X-Real-IP': realIp} : {}) },
+    headers: { 'Content-Type': 'application/json', ...(realIp ? {'X-Real-IP': realIp} : {}),
+      ...(version ? {'X-Roomtone-Version': version} : {}) },
     body: JSON.stringify(body),
   })
   return { status: response.status, body: await response.json(), headers: response.headers }
@@ -67,6 +68,37 @@ afterEach(async () => {
 })
 
 describe('room service', () => {
+  it('reports the update policy without creating a room or requiring the current version', async () => {
+    expect((await post('version', {})).body).toEqual({})
+    await stop()
+    await start(false, '1.10.0', '1.11.0')
+    const policy = await post('version', {})
+    expect(policy.status).toBe(200)
+    expect(policy.headers.get('cache-control')).toBe('no-store')
+    expect(policy.body).toEqual({minimumVersion: '1.10.0', latestVersion: '1.11.0'})
+    expect((await post('version', {invite: 'unexpected'})).status).toBe(400)
+    expect(RoomServiceClient.prototype.createRoom).not.toHaveBeenCalled()
+  })
+
+  it('requires a compatible version only for new admissions when a minimum is set', async () => {
+    await stop()
+    await start(false, '1.10.0')
+    const create = {transport: 'p2p'}
+    const admit = (path: string, body: object, version?: string) => post(path, body, undefined, version)
+    for (const version of [undefined, '1.9.9', '1.10.0-beta', 'invalid']) {
+      const response = await admit('rooms', create, version)
+      expect(response.status).toBe(409)
+      expect(response.body.minimumVersion).toBe('1.10.0')
+      expect(response.headers.get('cache-control')).toBe('no-store')
+    }
+    const {body: room} = await admit('rooms', create, '1.10.0')
+    const guest = {...create, name: 'Viewer', invite: room.invite}
+    for (let i = 0; i < 5; i++) expect((await admit('join', guest, '1.9.9')).status).toBe(409)
+    expect((await admit('join', guest, '2.0.0')).status).toBe(200)
+    expect((await post('rotate', {hostKey: room.hostKey})).status).toBe(200)
+    expect((await post('end', {hostKey: room.hostKey})).status).toBe(200)
+  })
+
   it('serves the invitation landing page without sending the fragment to the server', async () => {
     const url = localUrl('join')
     const page = await fetch(url + '#' + 'a'.repeat(32))

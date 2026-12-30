@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { readdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import pkg from '../../package.json' with { type: 'json' }
+import {targets} from '../../apps/site/public/release.mjs'
 
 const { version } = pkg
 const directory = process.argv[2]
@@ -13,12 +14,7 @@ if (typeof version !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
   throw new Error('package.json must contain a stable major.minor.patch version')
 }
 
-const installers = [
-  { platform: 'mac', arch: 'arm64', extension: 'dmg' },
-  { platform: 'linux', arch: 'x64', extension: 'deb' },
-  { platform: 'linux', arch: 'x64', extension: 'rpm' },
-  { platform: 'win', arch: 'x64', extension: 'exe' },
-].map(({ platform, arch, extension }) => ({
+const installers = targets.map(([platform, arch, extension]) => ({
   platform, arch, name: `Roomtone-${version}-${platform}-${arch}.${extension}`,
 }))
 
@@ -43,7 +39,7 @@ for (const installer of installers) {
   files.push({ ...installer, size, sha256: hash.digest('hex') })
 }
 
-const manifest = { schema: 1, version, tag: `v${version}`, files }
+const manifest = { schema: 2, version, tag: `v${version}`, files }
 const sums = files.map(file => `${file.sha256}  ${file.name}\n`).join('')
 const checksumsPath = join(directory, 'SHA256SUMS')
 await writeFile(checksumsPath, sums, { flag: 'wx' })

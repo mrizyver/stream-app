@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import { isIP } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import { WebSocketServer } from 'ws'
+import {versionHeader} from '../../packages/roomtone-call/versions.js'
 import { createRooms, inviteLifetime, type Credentials } from './service.js'
 
 interface RoomServiceOptions extends Credentials {
@@ -58,6 +59,7 @@ export function createRoomService(options: RoomServiceOptions): Server {
       url: request.url ?? '',
       peer: clientAddress(request, options.trustLoopbackProxy === true),
       contentType: request.headers['content-type'],
+      clientVersion: request.headers[versionHeader.toLowerCase()]?.toString(),
       body: request.iterator({ destroyOnReturn: false }),
       discard: () => request.resume(),
     })

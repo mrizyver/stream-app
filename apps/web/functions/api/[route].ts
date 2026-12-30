@@ -1,5 +1,7 @@
+import {versionHeader} from '../../../../packages/roomtone-call/versions'
+
 type Rooms = {fetch(request: Request): Promise<Response>}
-const paths = new Set(['/api/rooms', '/api/join', '/api/rotate', '/api/end'])
+const paths = new Set(['/api/rooms', '/api/join', '/api/rotate', '/api/end', '/api/version'])
 const maxBytes = 4096
 const headers = {'Cache-Control': 'no-store', 'Content-Type': 'application/json', 'X-Content-Type-Options': 'nosniff'}
 
@@ -38,6 +40,8 @@ export async function proxyRoom(request: Request, rooms: Rooms): Promise<Respons
   if (!body) return error(400, 'Invalid request')
 
   const upstreamHeaders = new Headers({'Content-Type': 'application/json'})
+  const version = request.headers.get(versionHeader)
+  if (version && ['/api/rooms', '/api/join', '/api/version'].includes(url.pathname)) upstreamHeaders.set(versionHeader, version)
   // Preserve the address provided by Cloudflare for the coordinator's rate limiter.
   const peer = request.headers.get('CF-Connecting-IP')
   if (peer) upstreamHeaders.set('CF-Connecting-IP', peer)

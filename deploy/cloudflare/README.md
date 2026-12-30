@@ -8,6 +8,12 @@ Remote peers use [free Cloudflare STUN](https://developers.cloudflare.com/realti
 
 Under **Call settings → Video quality**, select 480p or 720p for cameras, up to 1080p for the screen and 15, 24, 30 or 60 FPS. Actual output depends on the source, encoder and link. Automatic adjustment protects audio and lowers camera resolution first. It can reduce frame rate and screen resolution before pausing the camera and then the screen for a slow viewer. Roomtone pairs the screen with its soundtrack for WebRTC synchronization. **Stop sharing** ends both tracks. See the [feature guide](../../docs/roomtone-features.md) for platform differences.
 
+## Client compatibility
+
+The desktop and web clients send `X-Roomtone-Version` on lobby checks, room creation and joining. The Pages proxy forwards it. A JSON POST with body `{}` to `/version` or the web proxy `/api/version` returns the configured `latestVersion` and `minimumVersion` without caching. Both settings are optional stable `major.minor.patch` versions. Set `ROOMTONE_LATEST_VERSION` to an available release to offer optional updates. Leave `ROOMTONE_MINIMUM_VERSION` unset for normal backward compatibility. A configured minimum rejects missing, malformed and older versions with HTTP 409 before allocating a room or seat. The header is a compatibility hint and can be spoofed. Existing signaling, room closure and invitation rotation remain available.
+
+Deploy the Worker and web proxy before enabling offers. Verify the release on every channel, including Store certification, and set the latest version in the Worker's `[vars]` configuration or the Node environment. For a breaking change, set the minimum to the oldest compatible version at or below latest. The same minimum applies to every client, including legacy callers. Verify the policy and admission with a temporary test room. Restore the previous settings or remove the variables and redeploy to roll back. A minimum blocks admission only. Installation requires user approval. See [update instructions](../../docs/roomtone-features.md#update-roomtone).
+
 ## Deployment
 
 - [Room API and invitation page](https://roomtone-rooms.desktop-call.workers.dev/join)

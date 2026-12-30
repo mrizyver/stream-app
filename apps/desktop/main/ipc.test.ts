@@ -1,6 +1,7 @@
 import {EventEmitter} from 'node:events'
 import {afterEach, beforeAll, beforeEach, expect, it, vi} from 'vitest'
 import type {Bridge} from '../src/contracts'
+import {version} from '../../../package.json'
 
 const origin = 'roomtone-app://call'
 const page = origin + '/index.html'
@@ -31,6 +32,7 @@ const permissions = {
 }
 const getSources = vi.fn()
 const writeText = vi.fn()
+const openExternal = vi.fn()
 const spawn = vi.fn()
 const execFile = vi.fn()
 let bridge: Bridge
@@ -41,6 +43,7 @@ beforeAll(async () => {
   vi.doMock('electron', () => ({
     app, BrowserWindow: class { constructor() { return win } },
     clipboard: {writeText}, ipcMain: {handle: handlers.set.bind(handlers), on: vi.fn()},
+    shell: {openExternal},
     session: {defaultSession: permissions},
     protocol: {registerSchemesAsPrivileged: vi.fn(), handle: vi.fn()},
     desktopCapturer: {getSources}, systemPreferences: {getMediaAccessStatus: () => 'granted'},
@@ -61,6 +64,7 @@ beforeEach(() => {
   win.isFocused.mockReturnValue(false)
   contents.send.mockClear()
   writeText.mockClear()
+  openExternal.mockClear()
   spawn.mockReset()
   execFile.mockReset()
   getSources.mockReset()
@@ -169,6 +173,17 @@ it('blocks unsupported routes and rejects redirects when sending a room request'
   const [url, options] = fetch.mock.calls[0]
   expect(url.href).toBe('https://call.example/join')
   expect(options).toMatchObject({method: 'POST', redirect: 'error', body: '{"name":"Guest"}'})
+})
+
+it('sends the installed version and offers only the trusted update destination', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({minimumVersion: '2.0.0', url: 'https://other.example'}, {status: 409}))
+  vi.stubGlobal('fetch', fetch)
+  await expect(bridge.request('rooms', {transport: 'p2p'})).rejects.toThrow('Roomtone v2.0.0 or later')
+  expect(fetch.mock.calls[0][1].headers['X-Roomtone-Version']).toBe(version)
+  expect(contents.send).toHaveBeenCalledWith('update-required', {version: '2.0.0', required: true})
+  expect(openExternal).not.toHaveBeenCalled()
+  await bridge.openUpdate()
+  expect(openExternal).toHaveBeenCalledWith('https://roomtone-downloads.pages.dev/')
 })
 
 it('explains an unreachable room service without exposing the underlying network error', async () => {

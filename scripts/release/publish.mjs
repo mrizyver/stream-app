@@ -33,7 +33,7 @@ async function readArtifacts(directory) {
   const expected = new Set([...manifest.files.map(file => file.name), ...metadata])
   const entries = await readdir(directory, { withFileTypes: true })
   if (entries.length !== expected.size || entries.some(entry => !entry.isFile() || !expected.has(entry.name))) {
-    throw new Error('Expected only the four installers and two metadata files')
+    throw new Error('Expected only the manifest installers and two metadata files')
   }
   // The download page orders installers by platform. SHA256SUMS follows the original manifest order.
   const sums = raw.files.map(file => file.sha256 + '  ' + file.name + '\n').join('')

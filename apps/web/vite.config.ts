@@ -1,6 +1,7 @@
 import {defineConfig, type Connect, type Plugin} from 'vite'
 import {Readable} from 'node:stream'
 import {proxyRoom} from './functions/api/[route]'
+import {versionHeader} from '../../packages/roomtone-call/versions'
 
 const local = 'http://127.0.0.1:' + (process.env.ROOMTONE_WEB_ROOM_PORT || '10787')
 const middleware: Connect.NextHandleFunction = async (req, res, next) => {
@@ -8,7 +9,7 @@ const middleware: Connect.NextHandleFunction = async (req, res, next) => {
   try {
     const url = new URL(req.url, 'http://' + req.headers.host)
     const headers = new Headers()
-    for (const key of ['origin', 'content-type', 'content-length']) {
+    for (const key of ['origin', 'content-type', 'content-length', versionHeader.toLowerCase()]) {
       const value = req.headers[key]
       if (typeof value === 'string') headers.set(key, value)
     }

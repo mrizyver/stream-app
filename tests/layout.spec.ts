@@ -2,6 +2,8 @@ import {test as base, expect, _electron as electron, type ElectronApplication, t
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {once} from 'node:events'
+import {createRoomService} from '../services/rooms/index'
 import {startTabAudio} from '../apps/desktop/main/tab-audio'
 import pkg from '../package.json' with {type: 'json'}
 
@@ -11,18 +13,18 @@ const nativeSnapshot = (name: string) =>
   name + (process.env.GITHUB_ACTIONS === 'true' ? '-hosted' : '') + '.png'
 
 const button = (page: Page | Locator, name: string) => page.getByRole('button', {name, exact: true})
-type OpenClient = (name: string, invite?: string, preview?: boolean) => Promise<{client: ElectronApplication; page: Page}>
+type OpenClient = (name: string, invite?: string, preview?: boolean, server?: string) => Promise<{client: ElectronApplication; page: Page}>
 
 const test = base.extend<{openClient: OpenClient}>({
   openClient: async ({}, use) => {
     const root = await mkdtemp(join(tmpdir(), 'roomtone-layout-'))
     const clients: ElectronApplication[] = []
     try {
-      await use(async (name, invite, preview) => {
+      await use(async (name, invite, preview, server = 'http://127.0.0.1:9787') => {
         const client = await electron.launch({
           args: ['.', '--user-data-dir=' + join(root, name), '--mute-audio', '--use-fake-device-for-media-stream',
             ...(invite ? [invite] : [])],
-          env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: 'http://127.0.0.1:9787'},
+          env: {...process.env, ROOMTONE_TEST: '1', ROOMTONE_SERVER: server},
         })
         clients.push(client)
         const page = await client.firstWindow({timeout: 10000})
@@ -119,6 +121,28 @@ test('permission walkthrough is optional, sequential and available again in sett
   await expect(dialog).toHaveAccessibleName('Playback control')
   await button(dialog, 'Close').click()
   await expect(dialog).toHaveCount(0)
+})
+
+test('a required update offers the desktop download before room creation', {tag: '@golden'}, async ({openClient}) => {
+  const service = createRoomService({dbPath: ':memory:', minimumVersion: '99.0.0'})
+  service.listen(0, '127.0.0.1')
+  await once(service, 'listening')
+  try {
+    const address = service.address()
+    if (!address || typeof address === 'string') throw Error('Expected a local room service')
+    const {page} = await openClient('Alex', undefined, true, 'http://127.0.0.1:' + address.port)
+    const update = page.getByRole('region', {name: 'Roomtone update'})
+    await expect(update).toContainText('Update required · v99.0.0')
+    await expect(button(page, 'Create a room')).toBeDisabled()
+    await expect(button(page, 'Get Roomtone v99.0.0 or later')).toBeVisible()
+    if (process.platform === 'darwin') await expect(update).toContainText('choose Replace')
+    if (process.platform === 'win32') await expect(update).toContainText('Run the EXE')
+    if (process.platform === 'darwin' && process.env.GITHUB_ACTIONS !== 'true') {
+      await expect(update).toHaveScreenshot('required-update.png', {scale: 'css', animations: 'disabled'})
+    }
+  } finally {
+    await new Promise<void>(resolve => service.close(() => resolve()))
+  }
 })
 
 test('golden: desktop preview at minimum window size', {tag: '@golden'}, async ({openClient}) => {
