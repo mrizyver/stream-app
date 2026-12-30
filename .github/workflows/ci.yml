@@ -12,12 +12,33 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Validate the published x64 payload and Store manifest
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.20.0'
+      - run: npm ci
+      - run: npm run build
+      - name: Capture the 1.0.1 Windows UI with silent synthetic participants
         shell: pwsh
-        run: ./scripts/release/store.ps1 -IdentityName RuslanKalinovych.RoomTone -Publisher CN=544B1754-8522-4E37-ADFB-A304DF38D3AA -PublisherDisplayName 'Ruslan Kalinovych'
+        run: |
+          $setup = (Get-Content tests/layout.spec.ts -Raw).Split("test('permission walkthrough")[0]
+          $setup + @'
+          test('Store screenshots', async ({openClient}) => {
+            const {page: host} = await openClient('Alex')
+            const {page} = await openClient('Bea', await host.evaluate(() => window.testInvite))
+            await page.setViewportSize({width:1280,height:800})
+            await expect(page.getByText('connected · 2 people')).toBeVisible()
+            await page.mouse.move(0,0)
+            await page.screenshot({path:'store-1.png',animations:'disabled',scale:'css'})
+            await button(host, 'Test movie').click()
+            await expect(page.locator('figure[data-kind=share] video')).toBeVisible()
+            await page.waitForFunction(()=>[...document.querySelectorAll('figure[data-kind=share] video')].some(v=>v.readyState>=2))
+            await page.screenshot({path:'store-2.png',animations:'disabled',scale:'css'})
+          })
+          '@ | Set-Content tests/store.spec.ts
+          npx --no-install playwright test tests/store.spec.ts
       - uses: actions/upload-artifact@v7
         with:
-          name: roomtone-store-1.0.1
-          path: out/*.msix
+          name: roomtone-listing
+          path: store-*.png
           if-no-files-found: error
           retention-days: 3
