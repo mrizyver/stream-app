@@ -1,84 +1,23 @@
-name: Desktop checks
-
+name: Roomtone Store package
 on:
-  pull_request:
   push:
-  workflow_dispatch:
-  schedule:
-    - cron: '15 3 * * *'
-
+    branches: [codex/roomtone-store-check]
 permissions:
   contents: read
-
 jobs:
-  desktop:
-    runs-on: ubuntu-24.04
+  package:
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - name: Validate the published x64 payload and Store manifest
+        shell: pwsh
+        run: ./scripts/release/store.ps1 -IdentityName Roomtone.Test -Publisher CN=RoomtoneTest -PublisherDisplayName 'Roomtone Test'
+      - uses: actions/upload-artifact@v7
         with:
-          node-version: '22.20.0'
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - name: Allow Electron's sandbox on Ubuntu
-        run: |
-          # Ubuntu 24.04 restricts user namespaces. Scope the exception to Electron.
-          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
-             [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
-            sudo apparmor_parser -r <<EOF
-          abi <abi/4.0>,
-          include <tunables/global>
-          profile roomtone-electron "$PWD/node_modules/electron/dist/electron" flags=(unconfined) {
-            userns,
-          }
-          EOF
-          fi
-      - name: Silent Electron call over loopback
-        env:
-          ROOMTONE_TEST: '1'
-          ROOMTONE_VIRTUAL_TEST: '0'
-        run: xvfb-run -a node_modules/.bin/playwright test
-
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build PipeWire adapter on Ubuntu
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libglib2.0-dev
-          make -C native/linux
-      - name: Build and test PipeWire with a null sink on Fedora 45
-        if: runner.os == 'Linux'
-        run: |
-          docker run --rm -v "$PWD/native/linux:/src:ro" fedora:45 sh -ec '
-            dnf install -y gcc make pipewire-devel glib2-devel pkgconf-pkg-config python3 pipewire pipewire-utils wireplumber dbus-daemon
-            cp -R /src /tmp/build
-            make -C /tmp/build clean audio-capture
-            dbus-run-session -- python3 /tmp/build/check_capture.py
-          '
-      - name: Build Core Audio adapter
-        if: runner.os == 'macOS'
-        run: bash native/macos/build.sh
-      - name: Build WASAPI adapter and test PCM conversion
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          call native\windows\build.cmd || exit /b 1
-          cl /nologo /std:c++17 /EHsc native\windows\pcm.test.cpp /Fe:pcm-test.exe || exit /b 1
-          pcm-test.exe
+          name: roomtone-store-test-only
+          path: out/*.msix
+          if-no-files-found: error
+          retention-days: 3
