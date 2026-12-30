@@ -50,7 +50,7 @@ try {
          IgnorableNamespaces="uap rescap">
   <Identity Name="$IdentityName" Publisher="$publisherXml" ProcessorArchitecture="x64" Version="$version.0" />
   <Properties>
-    <DisplayName>Roomtone</DisplayName>
+    <DisplayName>Room Tone</DisplayName>
     <PublisherDisplayName>$nameXml</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -60,7 +60,7 @@ try {
   </Dependencies>
   <Applications>
     <Application Id="Roomtone" Executable="app\Roomtone.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Roomtone" Description="Watch movies together in private calls."
+      <uap:VisualElements DisplayName="Room Tone" Description="Watch movies together in private calls."
         BackgroundColor="transparent" Square44x44Logo="Assets\Square44x44Logo.png"
         Square150x150Logo="Assets\Square150x150Logo.png" />
       <Extensions>

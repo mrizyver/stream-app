@@ -14,10 +14,10 @@ jobs:
           persist-credentials: false
       - name: Validate the published x64 payload and Store manifest
         shell: pwsh
-        run: ./scripts/release/store.ps1 -IdentityName Roomtone.Test -Publisher CN=RoomtoneTest -PublisherDisplayName 'Roomtone Test'
+        run: ./scripts/release/store.ps1 -IdentityName RuslanKalinovych.RoomTone -Publisher CN=544B1754-8522-4E37-ADFB-A304DF38D3AA -PublisherDisplayName 'Ruslan Kalinovych'
       - uses: actions/upload-artifact@v7
         with:
-          name: roomtone-store-test-only
+          name: roomtone-store-1.0.1
           path: out/*.msix
           if-no-files-found: error
           retention-days: 3
